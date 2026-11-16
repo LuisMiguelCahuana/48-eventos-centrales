@@ -1,3 +1,4 @@
+
 """Registro por dispositivo. No autentica ni identifica a una persona."""
 from datetime import datetime
 from pathlib import Path
@@ -307,6 +308,55 @@ if not m_rows:
     }]
 
 maneuver_df = pd.DataFrame(m_rows).astype("string")
+from decimal import Decimal, InvalidOperation
+
+prefalla_guardada = {
+    fila["equipo_id"]: fila
+    for fila in draft.get("prefalla", [])
+}
+
+prefalla_rows = []
+
+for equipo in context.get("equipos", []):
+    codigo = equipo["codigo"]
+
+    # Grupos hidráulicos o térmicos.
+    if not re.match(r"^(GH|GT)", codigo, flags=re.IGNORECASE):
+        continue
+
+    anterior = prefalla_guardada.get(equipo["id"], {})
+    estado_anterior = anterior.get("estado_previo", "")
+    potencia_anterior = anterior.get("potencia_previa_mw")
+
+    if estado_anterior.upper() == "PARALIZADO":
+        estado_visible = "Paralizado"
+    elif potencia_anterior is not None:
+        estado_visible = "Con potencia"
+    else:
+        estado_visible = "Sin completar"
+
+    prefalla_rows.append({
+        "equipo_id": equipo["id"],
+        "Grupo": codigo,
+        "Estado": estado_visible,
+        "Potencia MW": (
+            float(potencia_anterior)
+            if potencia_anterior is not None
+            else None
+        ),
+    })
+
+prefalla_df = pd.DataFrame(
+    prefalla_rows,
+    columns=["equipo_id", "Grupo", "Estado", "Potencia MW"],
+)
+
+prefalla_df = prefalla_df.astype({
+    "equipo_id": "string",
+    "Grupo": "string",
+    "Estado": "string",
+    "Potencia MW": "Float64",
+})
 
 with st.form("full_event_" + editor_key):
     st.subheader("Datos del evento")
@@ -319,6 +369,40 @@ with st.form("full_event_" + editor_key):
         else types[0]
     )
     selected = st.multiselect("Equipos afectados", list(equipment), default=draft.get("equipos", []), format_func=equipment.get)
+        st.subheader("CONFIGURACIÓN PRE-FALLA")
+
+    st.caption(
+        "Selecciona el estado de cada grupo. "
+        "Si eliges Con potencia, escribe el valor en MW. "
+        "Para Paralizado o Sin completar, deja la potencia vacía."
+    )
+
+    prefalla_editada = st.data_editor(
+        prefalla_df,
+        key="prefalla_" + editor_key,
+        num_rows="fixed",
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "equipo_id": None,
+            "Grupo": st.column_config.TextColumn(
+                disabled=True
+            ),
+            "Estado": st.column_config.SelectboxColumn(
+                options=[
+                    "Sin completar",
+                    "Paralizado",
+                    "Con potencia",
+                ],
+                required=True,
+            ),
+            "Potencia MW": st.column_config.NumberColumn(
+                min_value=0.0,
+                step=0.001,
+                format="%.6f",
+            ),
+        },
+    )
     cause = st.text_area("CAUSA DE LA FALLA", value=draft.get("causa_inicial") or "", max_chars=10000,
                          help="Escribe la causa reportada; si todavía se desconoce, puedes dejarla vacía.")
     description = st.text_area("DESCRIPCIÓN", value=draft.get("descripcion") or "", max_chars=10000, height=130)
@@ -407,9 +491,74 @@ if submitted:
             })
 
             hora_anterior = hora_maniobra
-        payload = {"id": draft.get("id"), "revision": draft["revision"], "ocurrido_en": dt.isoformat(),
-                   "tipo": kind, "equipos": selected, "causa": cause.strip(), "descripcion": description.strip(),
-                   "protecciones": p_list, "maniobras": m_list, "observaciones": observations.strip()}
+        prefalla_list = []
+
+        estados = {
+            "Sin completar": "SIN_COMPLETAR",
+            "Paralizado": "PARALIZADO",
+            "Con potencia": "CON_POTENCIA",
+        }
+
+        for fila in prefalla_editada.to_dict("records"):
+            estado = clean_text(fila.get("Estado"))
+            valor = fila.get("Potencia MW")
+            tiene_valor = (
+                valor is not None
+                and not pd.isna(valor)
+            )
+
+            if estado not in estados:
+                raise ValueError(
+                    f"Selecciona el estado de {fila['Grupo']}."
+                )
+
+            potencia = None
+
+            if estado == "Con potencia":
+                if not tiene_valor:
+                    raise ValueError(
+                        f"Ingresa la potencia de {fila['Grupo']}."
+                    )
+
+                try:
+                    decimal = Decimal(str(valor))
+                except InvalidOperation:
+                    raise ValueError(
+                        f"Potencia no válida en {fila['Grupo']}."
+                    ) from None
+
+                if not decimal.is_finite() or decimal < 0:
+                    raise ValueError(
+                        f"Potencia no válida en {fila['Grupo']}."
+                    )
+
+                potencia = format(decimal, "f")
+
+            elif tiene_valor:
+                raise ValueError(
+                    f"Borra la potencia de {fila['Grupo']} "
+                    f"porque elegiste {estado}."
+                )
+
+            prefalla_list.append({
+                "equipo_id": fila["equipo_id"],
+                "estado": estados[estado],
+                "potencia_mw": potencia,
+            })
+
+        payload = {
+            "id": draft.get("id"),
+            "revision": draft["revision"],
+            "ocurrido_en": dt.isoformat(),
+            "tipo": kind,
+            "equipos": selected,
+            "causa": cause.strip(),
+            "descripcion": description.strip(),
+            "protecciones": p_list,
+            "maniobras": m_list,
+            "observaciones": observations.strip(),
+            "prefalla": prefalla_list,
+        }
         st.session_state.v3_pending = {"key": str(uuid4()), "data": payload}
         save_pending()
     except ValueError as exc:
