@@ -120,7 +120,9 @@ if command:
         st.info("Guardando la configuración del navegador…")
         st.stop()
     st.session_state.pop("storage_command", None)
-    for field in ("receipt", "pending_event", "form_id", "binding_context"):
+    for field in list(st.session_state):
+        if not (field.startswith("v3_") or field in ("receipt", "pending_event", "form_id", "binding_context")):
+            continue
         st.session_state.pop(field, None)
     st.rerun()
 
@@ -136,7 +138,9 @@ except ErrorRPC as exc:
 
 binding = context["asignacion_id"]
 if st.session_state.get("binding_context") != binding:
-    for field in ("receipt", "pending_event", "form_id"):
+    for field in list(st.session_state):
+        if not (field.startswith("v3_") or field in ("receipt", "pending_event", "form_id")):
+            continue
         st.session_state.pop(field, None)
     st.session_state.binding_context = binding
 
@@ -145,63 +149,259 @@ st.caption(f"Dispositivo: {context['etiqueta']} · Registro sin identificación 
 zone = ZoneInfo("America/Lima")
 
 
-def send_pending():
-    payload = dict(st.session_state.pending_event)
-    payload["p_token"] = token
+from datetime import timedelta
+import pandas as pd
+from photos import upload, signed_url, validate_image
+
+
+def call(name, **payload):
+    return rpc(name, {"p_token": token, **payload})
+
+
+def new_draft():
+    return {"id": None, "revision": 1, "ocurrido_en": datetime.now(zone).isoformat(),
+            "tipo": context["tipos"][0] if context.get("tipos") else "",
+            "descripcion": "", "causa_inicial": "", "observaciones": "",
+            "equipos": [], "protecciones": [], "maniobras": [], "fotos": []}
+
+
+def set_draft(data):
+    st.session_state.v3_draft = data
+    st.session_state.v3_editor_key = str(uuid4())
+    st.session_state.pop("v3_pending", None)
+    st.session_state.pop("v3_receipt", None)
+
+
+def local_dt(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(zone)
+
+
+def clean_text(value):
+    if value is None or pd.isna(value):
+        return ""
+    return str(value).strip()
+
+
+def save_pending():
+    pending = st.session_state.v3_pending
     try:
-        result = rpc("dispositivo_registrar_evento", payload)
-        if not isinstance(result, dict) or not result.get("evento_id"):
-            raise ErrorRPC("No se recibió confirmación del registro.")
+        result = call("evento_guardar_v3", p_envio=pending["key"], p_datos=pending["data"])
     except ErrorRPC as exc:
         st.error(str(exc))
         return
-    st.session_state.receipt = result
-    st.session_state.pop("pending_event", None)
+    st.session_state.v3_receipt = result
+    st.session_state.pop("v3_pending", None)
+    # No repetir guardados si la consulta posterior falla.
+    st.session_state.v3_saved_id = result["evento_id"]
     st.rerun()
 
 
-if "receipt" in st.session_state:
-    st.success("Evento guardado correctamente.")
-    st.write("Código:", st.session_state.receipt["evento_id"])
-    if st.button("Registrar otro evento", type="primary"):
-        st.session_state.pop("receipt", None)
-        st.session_state.pop("form_id", None)
-        st.rerun()
-elif "pending_event" in st.session_state:
-    st.warning("Hay un envío sin confirmar. Reintenta para comprobarlo sin duplicarlo.")
-    pending = st.session_state.pending_event
-    st.write("Fecha:", datetime.fromisoformat(pending["p_fecha_hora"]).strftime("%d/%m/%Y %H:%M"))
-    st.text(pending["p_descripcion"])
-    if st.button("Reintentar el mismo envío", type="primary"):
-        send_pending()
-    st.caption("El envío pendiente vive en esta sesión. No cierres ni recargues la página hasta confirmarlo.")
-else:
-    st.session_state.setdefault("form_id", str(uuid4()))
-    form_id = st.session_state.form_id
-    equipment = {e["id"]: e["codigo"] for e in context.get("equipos", [])}
-    types = context.get("tipos", [])
-    if not types:
-        st.error("El administrador debe cargar los tipos de evento.")
+if "v3_saved_id" in st.session_state:
+    try:
+        saved = call("evento_obtener_v3", p_evento=st.session_state.v3_saved_id)
+    except ErrorRPC as exc:
+        st.success("El evento quedó guardado. Código: " + st.session_state.v3_saved_id)
+        st.error("No se pudo recargar: " + str(exc))
+        st.button("Reintentar consulta")
         st.stop()
-    now = datetime.now(zone)
-    with st.form("event_" + form_id):
-        st.subheader("Registrar evento")
-        date = st.date_input("Fecha del hecho", value=now.date())
-        hour = st.time_input("Hora del hecho — Perú", value=now.time().replace(second=0, microsecond=0, tzinfo=None), step=60)
-        kind = st.selectbox("Tipo de evento", types)
-        selected = st.multiselect("Equipos afectados", list(equipment), format_func=equipment.get,
-                                  help="Deja vacío para una ocurrencia general sin equipo específico.")
-        description = st.text_area("Descripción de lo ocurrido", max_chars=10000, height=150)
-        save = st.form_submit_button("Guardar evento", type="primary")
-    if save:
-        occurrence = datetime.combine(date, hour, tzinfo=zone)
+    set_draft(saved)
+    st.session_state.pop("v3_saved_id", None)
+    st.success("Evento guardado correctamente. Código: " + saved["id"])
+
+st.session_state.setdefault("v3_draft", new_draft())
+st.session_state.setdefault("v3_editor_key", str(uuid4()))
+
+with st.expander("Buscar y continuar un evento", expanded=False):
+    st.caption("Se consultan hasta 200 eventos de esta central. Acorta el periodo si necesitas encontrar uno anterior.")
+    col1, col2 = st.columns(2)
+    start = col1.date_input("Desde", value=datetime.now(zone).date()-timedelta(days=30))
+    end = col2.date_input("Hasta", value=datetime.now(zone).date())
+    if st.button("Buscar eventos"):
+        try:
+            st.session_state.v3_history = call("eventos_listar_v3", p_desde=start.isoformat(), p_hasta=end.isoformat())
+        except ErrorRPC as exc:
+            st.error(str(exc))
+    history = st.session_state.get("v3_history", [])
+    if history:
+        index = st.selectbox("Evento", range(len(history)), format_func=lambda i:
+            local_dt(history[i]["ocurrido_en"]).strftime("%d/%m/%Y %H:%M") + " · " + history[i]["descripcion"][:90])
+        acknowledge = st.checkbox("Descartar el formulario actual y abrir el seleccionado")
+        if st.button("Abrir evento", disabled=not acknowledge or "v3_pending" in st.session_state):
+            try:
+                data = call("evento_obtener_v3", p_evento=history[index]["id"])
+                set_draft(data)
+                st.rerun()
+            except ErrorRPC as exc:
+                st.error(str(exc))
+    elif "v3_history" in st.session_state:
+        st.info("No se encontraron eventos en ese periodo.")
+
+if st.button("Nuevo evento", disabled="v3_pending" in st.session_state):
+    set_draft(new_draft())
+    st.rerun()
+
+draft = st.session_state.v3_draft
+if draft.get("id"):
+    st.caption("Editando evento " + draft["id"] + " · revisión " + str(draft["revision"]))
+else:
+    st.caption("Nuevo evento · Los cambios no se guardan hasta pulsar Guardar evento.")
+
+if "v3_pending" in st.session_state:
+    st.warning("Hay un envío pendiente de confirmación. Conserva esta pestaña abierta.")
+    if st.button("Reintentar el mismo envío", type="primary"):
+        save_pending()
+    st.caption("Si hay un conflicto de revisión, descarta el intento y abre de nuevo el evento para revisar los cambios.")
+    if st.checkbox("Entiendo que descartar pierde los cambios locales del intento"):
+        if st.button("Descartar intento y recargar"):
+            st.session_state.pop("v3_pending", None)
+            if draft.get("id"):
+                try:
+                    set_draft(call("evento_obtener_v3", p_evento=draft["id"]))
+                except ErrorRPC as exc:
+                    st.error(str(exc))
+                    st.stop()
+            else:
+                set_draft(new_draft())
+            st.rerun()
+    st.stop()
+
+editor_key = st.session_state.v3_editor_key
+install = draft.get("instalacion") or context["instalacion"]
+# Nombre informativo. El servidor obtiene la central desde la credencial.
+
+occurrence = local_dt(draft["ocurrido_en"])
+equipment = {e["id"]: e["codigo"] for e in context.get("equipos", [])}
+# Mostrar grupos históricos aunque hoy estén inactivos, sin permitir sustituirlos a ciegas.
+missing = set(draft.get("equipos", [])) - set(equipment)
+if missing:
+    st.warning("El evento contiene equipos que ya no están activos. El administrador debe revisar su catálogo antes de editarlo.")
+    st.stop()
+types = context.get("tipos", [])
+if draft.get("tipo") and draft["tipo"] not in types:
+    types = types + [draft["tipo"]]
+if not types:
+    st.error("Falta configurar tipos de evento.")
+    st.stop()
+
+p_rows = [{"Instalaciones": install, "Relé": p.get("rele") or "", "Señalización": p.get("senalizacion") or "",
+           "Interruptor": p.get("interruptor") or "", "Estado": p.get("estado_interruptor")}
+          for p in draft.get("protecciones", [])]
+if not p_rows:
+    p_rows = [{"Instalaciones": install, "Relé": "", "Señalización": "", "Interruptor": "", "Estado": None}]
+protection_df = pd.DataFrame(p_rows).astype({"Instalaciones": "string", "Relé": "string", "Señalización": "string", "Interruptor": "string", "Estado": "string"})
+m_rows = []
+for row in draft.get("maniobras", []):
+    dt = local_dt(row["ocurrido_en"])
+    m_rows.append({"id": row["id"], "Fecha": dt.strftime("%Y-%m-%d"), "Hora": dt.strftime("%H:%M"), "Maniobra": row["accion"]})
+if not m_rows:
+    m_rows = [{"id": "", "Fecha": "", "Hora": "", "Maniobra": ""}]
+maneuver_df = pd.DataFrame(m_rows).astype("string")
+
+with st.form("full_event_" + editor_key):
+    st.subheader("Datos del evento")
+    cols = st.columns(2)
+    date = cols[0].date_input("Fecha del hecho", value=occurrence.date())
+    hour = cols[1].time_input("Hora del hecho — Perú", value=occurrence.time().replace(tzinfo=None), step=60)
+    kind = st.selectbox("Tipo de evento", types, index=types.index(draft.get("tipo")) if draft.get("tipo") in types else 0)
+    selected = st.multiselect("Equipos afectados", list(equipment), default=draft.get("equipos", []), format_func=equipment.get)
+    cause = st.text_area("CAUSA DE LA FALLA", value=draft.get("causa_inicial") or "", max_chars=10000,
+                         help="Escribe la causa reportada; si todavía se desconoce, puedes dejarla vacía.")
+    description = st.text_area("DESCRIPCIÓN", value=draft.get("descripcion") or "", max_chars=10000, height=130)
+    st.subheader("SEÑALIZACIÓN DE LAS PROTECCIONES")
+    st.caption("Relé, señalización e interruptor pueden quedar vacíos. Si registras una fila, selecciona Abierto o Cerrado. Usa + para añadir filas.")
+    protections = st.data_editor(protection_df, key="protections_" + editor_key, num_rows="dynamic", hide_index=True,
+        width="stretch",
+        column_config={
+            "Instalaciones": st.column_config.TextColumn(default=install, disabled=True),
+            "Estado": st.column_config.SelectboxColumn(options=["Abierto", "Cerrado"]),
+        })
+    st.subheader("MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO")
+    st.caption("Añade una fila por maniobra con +. Fecha AAAA-MM-DD y hora HH:MM. Conserva en el texto cargas iniciales, finales, radiales y otros datos técnicos.")
+    maneuvers = st.data_editor(maneuver_df, key="maneuvers_" + editor_key, num_rows="dynamic", hide_index=True,
+        width="stretch", column_config={"id": None, "Hora": st.column_config.TextColumn(help="Ejemplo: 08:45"),
+        "Maniobra": st.column_config.TextColumn(width="large")})
+    st.subheader("OBSERVACIONES")
+    observations = st.text_area("Texto opcional", value=draft.get("observaciones") or "", max_chars=10000)
+    st.caption("Las fotografías se añaden al evento guardado en el apartado inferior.")
+    submitted = st.form_submit_button("Guardar evento", type="primary")
+
+if submitted:
+    try:
         if not description.strip():
-            st.warning("Escribe la descripción.")
-        elif occurrence.timestamp() > time.time() + 300:
-            st.warning("La fecha del hecho está en el futuro.")
+            raise ValueError("Completa la descripción.")
+        dt = datetime.combine(date, hour, tzinfo=zone)
+        p_list = []
+        for row in protections.to_dict("records"):
+            fields = {"rele": clean_text(row.get("Relé")), "senalizacion": clean_text(row.get("Señalización")),
+                      "interruptor": clean_text(row.get("Interruptor")), "estado": clean_text(row.get("Estado"))}
+            if not any(fields.values()):
+                continue
+            if fields["estado"] not in ("Abierto", "Cerrado"):
+                raise ValueError("Selecciona Abierto o Cerrado en cada fila de protecciones.")
+            p_list.append(fields)
+        m_list = []
+        for row in maneuvers.to_dict("records"):
+            action = clean_text(row.get("Maniobra"))
+            day, clock = clean_text(row.get("Fecha")), clean_text(row.get("Hora"))
+            if not action and not day and not clock:
+                continue
+            if not action:
+                raise ValueError("Completa el texto de cada maniobra.")
+            try:
+                when = datetime.strptime(day + " " + clock, "%Y-%m-%d %H:%M").replace(tzinfo=zone)
+            except ValueError:
+                raise ValueError("Cada maniobra necesita fecha AAAA-MM-DD y hora HH:MM.") from None
+            if when < dt or when.timestamp() > time.time() + 300:
+                raise ValueError("La maniobra debe ser posterior o igual al inicio y no estar en el futuro.")
+            m_list.append({"id": clean_text(row.get("id")) or str(uuid4()), "ocurrido_en": when.isoformat(), "accion": action})
+        m_list.sort(key=lambda m: m["ocurrido_en"])
+        payload = {"id": draft.get("id"), "revision": draft["revision"], "ocurrido_en": dt.isoformat(),
+                   "tipo": kind, "equipos": selected, "causa": cause.strip(), "descripcion": description.strip(),
+                   "protecciones": p_list, "maniobras": m_list, "observaciones": observations.strip()}
+        st.session_state.v3_pending = {"key": str(uuid4()), "data": payload}
+        save_pending()
+    except ValueError as exc:
+        st.error(str(exc))
+
+st.divider()
+st.subheader("Fotografías de observaciones")
+cloud_ready = all(st.secrets.get(k) for k in ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET"))
+if not draft.get("id"):
+    st.info("Guarda primero el evento para adjuntar sus fotografías.")
+elif not cloud_ready:
+    st.info("Para activar las fotos, el administrador debe completar los tres Secrets de Cloudinary indicados en LEEME.")
+else:
+    st.caption("Guarda primero los cambios de texto y maniobras. Luego adjunta las fotos: al terminar se recargará el evento guardado. JPEG, PNG o WEBP, hasta 10 MB por foto.")
+    files = st.file_uploader("Adjuntar fotografías", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True, key="files_" + editor_key)
+    camera = None
+    with st.expander("Tomar una fotografía"):
+        camera = st.camera_input("Cámara", key="camera_" + editor_key)
+    caption = st.text_input("Descripción opcional para estas fotografías", key="caption_" + editor_key)
+    if st.button("Guardar fotografías"):
+        items = list(files or []) + ([camera] if camera else [])
+        if not items:
+            st.warning("Selecciona o toma una fotografía.")
         else:
-            st.session_state.pending_event = {
-                "p_clave": form_id, "p_fecha_hora": occurrence.isoformat(),
-                "p_tipo": kind, "p_descripcion": description.strip(), "p_equipos": selected,
-            }
-            send_pending()
+            failed = False
+            for item in items:
+                try:
+                    raw = validate_image(item.getvalue())
+                    # Comprobar autorización antes de subir, no solamente al registrar metadatos.
+                    call("evento_obtener_v3", p_evento=draft["id"])
+                    photo = upload(raw, context["central_id"], draft["id"], caption, st.secrets)
+                    call("foto_asociar_v3", p_evento=draft["id"], p_foto=photo)
+                    st.success("Fotografía guardada: " + item.name)
+                except Exception:
+                    failed = True
+                    st.error("No se confirmó una fotografía. Comprueba formato, tamaño y Cloudinary; vuelve a pulsar Guardar fotografías para reintentar sin duplicarla.")
+            if not failed:
+                try:
+                    set_draft(call("evento_obtener_v3", p_evento=draft["id"]))
+                    st.rerun()
+                except ErrorRPC as exc:
+                    st.error(str(exc))
+    for photo in draft.get("fotos", []):
+        try:
+            st.image(signed_url(photo, st.secrets), caption=photo.get("descripcion") or "Evidencia del evento", width=360)
+        except Exception:
+            st.caption("No se pudo mostrar una evidencia guardada.")
