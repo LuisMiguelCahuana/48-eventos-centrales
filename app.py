@@ -53,11 +53,14 @@ if not st.session_state.sesion_iniciada:
                     st.session_state.sesion_iniciada = True
                     st.rerun()
 
-            except Exception:
-                st.error(
-                    "No se pudo ingresar. Revisa tus credenciales "
-                    "y la conexión con Supabase."
-                )
+            except Exception as error:
+                st.error("No se pudo iniciar sesión.")
+
+                st.write({
+                    "tipo": type(error).__name__,
+                    "codigo": getattr(error, "code", None),
+                    "estado": getattr(error, "status", None),
+                })
 
     st.stop()
 
