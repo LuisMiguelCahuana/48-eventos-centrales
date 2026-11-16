@@ -1,364 +1,207 @@
+"""Registro por dispositivo. No autentica ni identifica a una persona."""
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+import hashlib
+import hmac
+import re
+import time
+
+import requests
 import streamlit as st
-from supabase import create_client
+import streamlit.components.v1 as components
 
-st.set_page_config(
-    page_title="Eventos de centrales",
-    page_icon="⚡",
-    layout="centered",
-)
-
+st.set_page_config(page_title="Eventos de centrales", page_icon="⚡", layout="centered")
 st.title("⚡ Eventos de centrales")
-st.caption("Prueba de acceso y consulta de equipos")
 
-# La configuración se obtiene de Secrets de Streamlit.
+class ErrorRPC(Exception):
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
 try:
-    url = st.secrets["SUPABASE_URL"]
-    key = st.secrets["SUPABASE_KEY"]
-except (KeyError, FileNotFoundError):
-    st.error("Falta configurar SUPABASE_URL y SUPABASE_KEY en Secrets.")
+    URL = str(st.secrets["SUPABASE_URL"]).strip().rstrip("/")
+    KEY = str(st.secrets["SUPABASE_KEY"]).strip()
+    ADMIN = str(st.secrets["ADMIN_SETUP_PASSWORD"])
+    if not URL.startswith("https://") or "/rest/v1" in URL:
+        raise ValueError("Usa la URL base de Supabase, sin /rest/v1.")
+    if not KEY.startswith("sb_publishable_"):
+        raise ValueError("Configura la clave Publishable del proyecto.")
+    if len(ADMIN) < 16:
+        raise ValueError("ADMIN_SETUP_PASSWORD debe tener al menos 16 caracteres.")
+except (KeyError, FileNotFoundError, ValueError) as exc:
+    st.error("Revisa Secrets: URL base, Publishable key y clave de administrador de 16 caracteres o más.")
     st.stop()
 
-# Cada sesión de navegador tiene su propio cliente.
-# No se comparte un cliente autenticado mediante caché global.
-if "supabase" not in st.session_state:
-    st.session_state.supabase = create_client(url, key)
 
-if "sesion_iniciada" not in st.session_state:
-    st.session_state.sesion_iniciada = False
-
-cliente = st.session_state.supabase
-
-if not st.session_state.sesion_iniciada:
-    with st.form("ingreso", clear_on_submit=True):
-        st.subheader("Iniciar sesión")
-        correo = st.text_input("Correo electrónico")
-        clave = st.text_input("Contraseña", type="password")
-        entrar = st.form_submit_button("Ingresar")
-
-    if entrar:
-        if not correo.strip() or not clave:
-            st.warning("Completa el correo y la contraseña.")
-        else:
-            try:
-                respuesta = cliente.auth.sign_in_with_password(
-                    {
-                        "email": correo.strip(),
-                        "password": clave,
-                    }
-                )
-
-                if respuesta.session is None:
-                    st.error("No se pudo iniciar sesión.")
-                else:
-                    st.session_state.sesion_iniciada = True
-                    st.rerun()
-
-            except Exception as error:
-                st.error("No se pudo iniciar sesión.")
-
-                st.write({
-                    "tipo": type(error).__name__,
-                    "codigo": getattr(error, "code", None),
-                    "estado": getattr(error, "status", None),
-                })
-
-    st.stop()
-
-if st.sidebar.button("Cerrar sesión"):
+def rpc(name, payload):
+    # Nunca envía un secreto de servidor ni una contraseña de usuario.
+    # Con apikey Publishable y sin JWT de usuario, se usa el rol anon.
     try:
-        cliente.auth.sign_out()
-    except Exception:
-        pass
+        response = requests.post(
+            f"{URL}/rest/v1/rpc/{name}",
+            headers={"apikey": KEY, "Content-Type": "application/json"},
+            json=payload, timeout=(10, 30),
+        )
+    except requests.RequestException:
+        raise ErrorRPC("No se confirmó la conexión. Reintenta con los mismos datos.") from None
+    try:
+        data = response.json()
+    except ValueError:
+        raise ErrorRPC("Respuesta no válida del servidor.") from None
+    if not response.ok:
+        # Solo mensajes controlados de nuestras funciones; no volcar respuestas ni solicitudes.
+        code = data.get("code") if isinstance(data, dict) else None
+        message = data.get("message", "") if isinstance(data, dict) else ""
+        if code == "28000":
+            raise ErrorRPC("Dispositivo no autorizado: credencial vencida, revocada o no válida.", code)
+        if code == "P0001":
+            raise ErrorRPC(message, code)
+        raise ErrorRPC("Error de configuración o del servidor. Código: " + str(code or response.status_code), code)
+    return data
 
-    st.session_state.clear()
-    st.rerun()
 
-# Supabase identifica al usuario mediante su sesión.
-# La función devuelve únicamente sus centrales autorizadas.
-try:
-    contexto = cliente.rpc("mi_contexto", {}).execute().data
-
-    if not isinstance(contexto, dict):
-        st.error("La respuesta de mi_contexto no tiene el formato esperado.")
-        st.stop()
-
-except Exception:
-    st.error(
-        "No se pudo consultar tu perfil. Comprueba la función "
-        "mi_contexto y tu asignación. Si la sesión venció, "
-        "ciérrala y vuelve a ingresar."
-    )
-    st.stop()
-
-st.success(f"Bienvenido: {contexto['nombre']}")
-
-st.subheader("Vinculación del dispositivo")
-st.caption(
-    "Prueba inicial: la vinculación dura durante esta sesión."
-)
-
-with st.form("vincular_dispositivo", clear_on_submit=True):
-    credencial = st.text_input(
-        "Credencial del celular",
-        type="password",
-        help="Introduce la credencial generada en Supabase.",
-    )
-    vincular = st.form_submit_button("Vincular dispositivo")
-
-if vincular:
-    token = credencial.strip()
-
-    if len(token) != 64:
-        st.warning("La credencial debe tener 64 caracteres.")
+# Configuración del administrador: no es un login del trabajador.
+with st.sidebar.expander("Administración del celular", expanded=False):
+    if st.session_state.get("admin_hasta", 0) <= time.time():
+        with st.form("admin_login", clear_on_submit=True):
+            password = st.text_input("Clave de configuración", type="password")
+            unlock = st.form_submit_button("Abrir configuración")
+        if unlock:
+            if time.time() < st.session_state.get("admin_reintento", 0):
+                st.error("Espera unos segundos antes de reintentar.")
+            elif hmac.compare_digest(password.encode(), ADMIN.encode()):
+                st.session_state.admin_hasta = time.time() + 300
+                st.rerun()
+            else:
+                st.session_state.admin_reintento = time.time() + 5
+                st.error("Clave no válida.")
     else:
-        # Elimina una vinculación anterior antes de probar otra.
-        st.session_state.pop("token_dispositivo", None)
-
-        try:
-            cliente.rpc(
-                "validar_dispositivo",
-                {"p_token": token},
-            ).execute()
-
-            st.session_state.token_dispositivo = token
+        st.caption("Configuración habilitada por cinco minutos.")
+        with st.form("admin_binding", clear_on_submit=True):
+            credential = st.text_input("Credencial del dispositivo", type="password")
+            bind = st.form_submit_button("Guardar central en este navegador")
+        if bind:
+            credential = credential.strip()
+            if not re.fullmatch(r"[a-f0-9]{64}", credential):
+                st.error("La credencial debe tener 64 caracteres hexadecimales.")
+            else:
+                try:
+                    rpc("dispositivo_contexto", {"p_token": credential})
+                    st.session_state.storage_command = {
+                        "id": str(uuid4()), "action": "save", "token": credential,
+                    }
+                    st.rerun()
+                except ErrorRPC as exc:
+                    st.error(str(exc))
+        if st.button("Quitar configuración de este navegador"):
+            st.session_state.storage_command = {"id": str(uuid4()), "action": "clear"}
+            st.rerun()
+        st.caption("Quitar del navegador no revoca la credencial en Supabase.")
+        if st.button("Cerrar administración"):
+            st.session_state.pop("admin_hasta", None)
             st.rerun()
 
-        except Exception:
-            st.error(
-                "No se pudo vincular. Comprueba la credencial, "
-                "su vigencia y tu permiso en la central."
-            )
-
-token_guardado = st.session_state.get("token_dispositivo")
-
-if not token_guardado:
-    st.info("Vincula el dispositivo para continuar.")
-    st.stop()
-
-# Revalidar en el servidor en cada ejecución.
-# No confiar únicamente en una central guardada en la sesión.
-try:
-    dispositivo = cliente.rpc(
-        "validar_dispositivo",
-        {"p_token": token_guardado},
-    ).execute().data
-
-    if (
-        not isinstance(dispositivo, dict)
-        or not dispositivo.get("central_id")
-    ):
-        st.error("La respuesta del dispositivo no es válida.")
-        st.stop()
-
-except Exception:
-    st.session_state.pop("token_dispositivo", None)
-    st.error(
-        "No se pudo validar el dispositivo. "
-        "Comprueba la conexión o vuelve a vincularlo."
-    )
-    st.stop()
-
-st.success(
-    f"Dispositivo vinculado: {dispositivo['dispositivo']}"
+storage = components.declare_component(
+    "central_device_storage", path=str(Path(__file__).parent / "device_storage")
 )
-
-if st.button("Desvincular de esta sesión"):
-    st.session_state.pop("token_dispositivo", None)
+namespace = hashlib.sha256(URL.encode()).hexdigest()[:20]
+command = st.session_state.get("storage_command")
+local = storage(namespace=namespace, command=command, key="device_storage", default=None)
+if not isinstance(local, dict) or not local.get("ready"):
+    st.info("Leyendo la configuración de este celular…")
+    st.stop()
+if local.get("storage_error"):
+    st.error("El navegador bloquea el almacenamiento. Usa el enlace directo, fuera de modo incógnito, y permite almacenamiento del sitio.")
+    st.stop()
+if command:
+    if local.get("command_id") != command["id"]:
+        st.info("Guardando la configuración del navegador…")
+        st.stop()
+    st.session_state.pop("storage_command", None)
+    for field in ("receipt", "pending_event", "form_id", "binding_context"):
+        st.session_state.pop(field, None)
     st.rerun()
 
-centrales = contexto.get("centrales", [])
-
-central = next(
-    (
-        c for c in centrales
-        if c["id"] == dispositivo["central_id"]
-    ),
-    None,
-)
-
-if central is None:
-    st.error("La central no está disponible para tu usuario.")
+token = local.get("token", "")
+if not token:
+    st.info("Este celular aún no está configurado. Solicita al administrador asignar su central desde el menú lateral.")
+    st.stop()
+try:
+    context = rpc("dispositivo_contexto", {"p_token": token})
+except ErrorRPC as exc:
+    st.error(str(exc))
     st.stop()
 
-st.subheader(f"Central: {central['nombre']}")
+binding = context["asignacion_id"]
+if st.session_state.get("binding_context") != binding:
+    for field in ("receipt", "pending_event", "form_id"):
+        st.session_state.pop(field, None)
+    st.session_state.binding_context = binding
 
-equipos = central.get("equipos", [])
+st.subheader(f"Central: {context['central']}")
+st.caption(f"Dispositivo: {context['etiqueta']} · Registro sin identificación personal")
+zone = ZoneInfo("America/Lima")
 
-if equipos:
-    st.dataframe(
-        [
-            {
-                "Equipo": equipo["codigo"],
-                "Tipo": equipo["tipo"],
-            }
-            for equipo in equipos
-        ],
-        hide_index=True,
-        use_container_width=True,
-    )
-else:
-    st.info("Esta central no tiene equipos activos.")
 
-st.info(
-    "La central se obtiene de la credencial validada "
-    "del dispositivo. El siguiente paso será iniciar turno "
-    "y registrar eventos."
-)
-from datetime import datetime
-from zoneinfo import ZoneInfo
-from uuid import uuid4
+def send_pending():
+    payload = dict(st.session_state.pending_event)
+    payload["p_token"] = token
+    try:
+        result = rpc("dispositivo_registrar_evento", payload)
+        if not isinstance(result, dict) or not result.get("evento_id"):
+            raise ErrorRPC("No se recibió confirmación del registro.")
+    except ErrorRPC as exc:
+        st.error(str(exc))
+        return
+    st.session_state.receipt = result
+    st.session_state.pop("pending_event", None)
+    st.rerun()
 
-st.divider()
-st.subheader("Registrar evento")
 
-zona_peru = ZoneInfo("America/Lima")
-ahora = datetime.now(zona_peru)
-
-# Una clave por formulario evita duplicar un envío reintentado.
-if "clave_evento" not in st.session_state:
-    st.session_state.clave_evento = str(uuid4())
-
-if "version_formulario" not in st.session_state:
-    st.session_state.version_formulario = 0
-
-# Reiniciar el formulario al cambiar de dispositivo o central.
-contexto_formulario = (
-    dispositivo["asignacion_id"],
-    central["id"],
-)
-
-if (
-    st.session_state.get("contexto_formulario_evento")
-    != contexto_formulario
-):
-    st.session_state.contexto_formulario_evento = (
-        contexto_formulario
-    )
-    st.session_state.clave_evento = str(uuid4())
-    st.session_state.version_formulario += 1
-    st.session_state.pop("ultimo_evento_guardado", None)
-
-st.write("**Central:**", central["nombre"])
-st.write("**Trabajador:**", contexto["nombre"])
-
-guardado = st.session_state.get("ultimo_evento_guardado")
-
-if guardado:
-    st.success("Evento guardado correctamente en Supabase.")
-    st.write("**Código del evento:**", guardado["evento_id"])
-
-    if st.button("Registrar otro evento"):
-        st.session_state.pop("ultimo_evento_guardado", None)
-        st.session_state.clave_evento = str(uuid4())
-        st.session_state.version_formulario += 1
+if "receipt" in st.session_state:
+    st.success("Evento guardado correctamente.")
+    st.write("Código:", st.session_state.receipt["evento_id"])
+    if st.button("Registrar otro evento", type="primary"):
+        st.session_state.pop("receipt", None)
+        st.session_state.pop("form_id", None)
         st.rerun()
-
+elif "pending_event" in st.session_state:
+    st.warning("Hay un envío sin confirmar. Reintenta para comprobarlo sin duplicarlo.")
+    pending = st.session_state.pending_event
+    st.write("Fecha:", datetime.fromisoformat(pending["p_fecha_hora"]).strftime("%d/%m/%Y %H:%M"))
+    st.text(pending["p_descripcion"])
+    if st.button("Reintentar el mismo envío", type="primary"):
+        send_pending()
+    st.caption("El envío pendiente vive en esta sesión. No cierres ni recargues la página hasta confirmarlo.")
 else:
-    equipos_por_id = {
-        equipo["id"]: equipo["codigo"]
-        for equipo in equipos
-    }
-
-    with st.form(
-        f"nuevo_evento_{st.session_state.version_formulario}"
-    ):
-        fecha = st.date_input(
-            "Fecha del hecho",
-            value=ahora.date(),
-        )
-
-        hora = st.time_input(
-            "Hora del hecho — Perú",
-            value=ahora.time().replace(
-                second=0,
-                microsecond=0,
-                tzinfo=None,
-            ),
-            step=60,
-        )
-
-        tipo = st.selectbox(
-            "Tipo de evento",
-            options=[
-                "Salida no programada",
-                "Parada programada",
-                "Anomalía sin parada",
-                "Otra ocurrencia",
-            ],
-        )
-
-        seleccionados = st.multiselect(
-            "Equipos afectados",
-            options=list(equipos_por_id),
-            format_func=lambda identificador: (
-                equipos_por_id[identificador]
-            ),
-            help=(
-                "Deja vacío si es una ocurrencia general "
-                "de la central sin equipo específico."
-            ),
-        )
-
-        descripcion = st.text_area(
-            "Descripción de lo ocurrido",
-            placeholder=(
-                "Ejemplo: Sale fuera de servicio el GH-01 "
-                "con 501 kW. Se reporta oscilación de tensión."
-            ),
-            max_chars=10000,
-            height=150,
-        )
-
-        guardar = st.form_submit_button("Guardar evento")
-
-    if guardar:
-        if not descripcion.strip():
-            st.warning("Escribe la descripción del evento.")
+    st.session_state.setdefault("form_id", str(uuid4()))
+    form_id = st.session_state.form_id
+    equipment = {e["id"]: e["codigo"] for e in context.get("equipos", [])}
+    types = context.get("tipos", [])
+    if not types:
+        st.error("El administrador debe cargar los tipos de evento.")
+        st.stop()
+    now = datetime.now(zone)
+    with st.form("event_" + form_id):
+        st.subheader("Registrar evento")
+        date = st.date_input("Fecha del hecho", value=now.date())
+        hour = st.time_input("Hora del hecho — Perú", value=now.time().replace(second=0, microsecond=0, tzinfo=None), step=60)
+        kind = st.selectbox("Tipo de evento", types)
+        selected = st.multiselect("Equipos afectados", list(equipment), format_func=equipment.get,
+                                  help="Deja vacío para una ocurrencia general sin equipo específico.")
+        description = st.text_area("Descripción de lo ocurrido", max_chars=10000, height=150)
+        save = st.form_submit_button("Guardar evento", type="primary")
+    if save:
+        occurrence = datetime.combine(date, hour, tzinfo=zone)
+        if not description.strip():
+            st.warning("Escribe la descripción.")
+        elif occurrence.timestamp() > time.time() + 300:
+            st.warning("La fecha del hecho está en el futuro.")
         else:
-            fecha_hora = datetime.combine(
-                fecha,
-                hora,
-                tzinfo=zona_peru,
-            )
-
-            try:
-                with st.spinner("Guardando evento..."):
-                    resultado = cliente.rpc(
-                        "registrar_evento",
-                        {
-                            "p_token": token_guardado,
-                            "p_clave": (
-                                st.session_state.clave_evento
-                            ),
-                            "p_fecha_hora": (
-                                fecha_hora.isoformat()
-                            ),
-                            "p_tipo": tipo,
-                            "p_descripcion": (
-                                descripcion.strip()
-                            ),
-                            "p_equipos": seleccionados,
-                        },
-                    ).execute().data
-
-                if (
-                    isinstance(resultado, dict)
-                    and resultado.get("evento_id")
-                ):
-                    st.session_state.ultimo_evento_guardado = (
-                        resultado
-                    )
-                    st.rerun()
-                else:
-                    st.error(
-                        "No se recibió confirmación. "
-                        "Reintenta sin cambiar los datos."
-                    )
-
-            except Exception:
-                st.error(
-                    "No se confirmó el registro. Revisa la "
-                    "conexión, la vigencia del dispositivo y "
-                    "que la fecha no esté en el futuro. "
-                    "Si reintentas, conserva los mismos datos."
-                )
+            st.session_state.pending_event = {
+                "p_clave": form_id, "p_fecha_hora": occurrence.isoformat(),
+                "p_tipo": kind, "p_descripcion": description.strip(), "p_equipos": selected,
+            }
+            send_pending()
