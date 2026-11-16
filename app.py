@@ -290,11 +290,22 @@ if not p_rows:
     p_rows = [{"Instalaciones": install, "Relé": "", "Señalización": "", "Interruptor": "", "Estado": None}]
 protection_df = pd.DataFrame(p_rows).astype({"Instalaciones": "string", "Relé": "string", "Señalización": "string", "Interruptor": "string", "Estado": "string"})
 m_rows = []
+
 for row in draft.get("maniobras", []):
     dt = local_dt(row["ocurrido_en"])
-    m_rows.append({"id": row["id"], "Fecha": dt.strftime("%Y-%m-%d"), "Hora": dt.strftime("%H:%M"), "Maniobra": row["accion"]})
+    m_rows.append({
+        "id": row["id"],
+        "Hora": dt.strftime("%H:%M"),
+        "Maniobra": row["accion"],
+    })
+
 if not m_rows:
-    m_rows = [{"id": "", "Fecha": "", "Hora": "", "Maniobra": ""}]
+    m_rows = [{
+        "id": "",
+        "Hora": "",
+        "Maniobra": "",
+    }]
+
 maneuver_df = pd.DataFrame(m_rows).astype("string")
 
 with st.form("full_event_" + editor_key):
@@ -302,7 +313,11 @@ with st.form("full_event_" + editor_key):
     cols = st.columns(2)
     date = cols[0].date_input("Fecha del hecho", value=occurrence.date())
     hour = cols[1].time_input("Hora del hecho — Perú", value=occurrence.time().replace(tzinfo=None), step=60)
-    kind = st.selectbox("Tipo de evento", types, index=types.index(draft.get("tipo")) if draft.get("tipo") in types else 0)
+    kind = draft.get("tipo") or (
+        "Otra ocurrencia"
+        if "Otra ocurrencia" in types
+        else types[0]
+    )
     selected = st.multiselect("Equipos afectados", list(equipment), default=draft.get("equipos", []), format_func=equipment.get)
     cause = st.text_area("CAUSA DE LA FALLA", value=draft.get("causa_inicial") or "", max_chars=10000,
                          help="Escribe la causa reportada; si todavía se desconoce, puedes dejarla vacía.")
@@ -316,7 +331,12 @@ with st.form("full_event_" + editor_key):
             "Estado": st.column_config.SelectboxColumn(options=["Abierto", "Cerrado"]),
         })
     st.subheader("MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO")
-    st.caption("Añade una fila por maniobra con +. Fecha AAAA-MM-DD y hora HH:MM. Conserva en el texto cargas iniciales, finales, radiales y otros datos técnicos.")
+    st.caption(
+        "Añade una fila por maniobra con +. "
+        "Introduce la hora HH:MM y la descripción en orden "
+        "cronológico. Si la hora retrocede, se considera "
+        "que la secuencia continúa al día siguiente."
+    )
     maneuvers = st.data_editor(maneuver_df, key="maneuvers_" + editor_key, num_rows="dynamic", hide_index=True,
         width="stretch", column_config={"id": None, "Hora": st.column_config.TextColumn(help="Ejemplo: 08:45"),
         "Maniobra": st.column_config.TextColumn(width="large")})
@@ -340,21 +360,53 @@ if submitted:
                 raise ValueError("Selecciona Abierto o Cerrado en cada fila de protecciones.")
             p_list.append(fields)
         m_list = []
+        dia_maniobra = date
+        hora_anterior = hour
+
         for row in maneuvers.to_dict("records"):
             action = clean_text(row.get("Maniobra"))
-            day, clock = clean_text(row.get("Fecha")), clean_text(row.get("Hora"))
-            if not action and not day and not clock:
+            clock = clean_text(row.get("Hora"))
+
+            if not action and not clock:
                 continue
+
             if not action:
-                raise ValueError("Completa el texto de cada maniobra.")
+                raise ValueError(
+                    "Completa el texto de cada maniobra."
+                )
+
             try:
-                when = datetime.strptime(day + " " + clock, "%Y-%m-%d %H:%M").replace(tzinfo=zone)
+                hora_maniobra = datetime.strptime(
+                    clock, "%H:%M"
+                ).time()
             except ValueError:
-                raise ValueError("Cada maniobra necesita fecha AAAA-MM-DD y hora HH:MM.") from None
-            if when < dt or when.timestamp() > time.time() + 300:
-                raise ValueError("La maniobra debe ser posterior o igual al inicio y no estar en el futuro.")
-            m_list.append({"id": clean_text(row.get("id")) or str(uuid4()), "ocurrido_en": when.isoformat(), "accion": action})
-        m_list.sort(key=lambda m: m["ocurrido_en"])
+                raise ValueError(
+                    "Introduce la hora como HH:MM. "
+                    "Ejemplo: 08:45."
+                ) from None
+
+            if hora_maniobra < hora_anterior:
+                dia_maniobra += timedelta(days=1)
+
+            when = datetime.combine(
+                dia_maniobra,
+                hora_maniobra,
+                tzinfo=zone,
+            )
+
+            if when.timestamp() > time.time() + 300:
+                raise ValueError(
+                    "Revisa el orden de las horas: "
+                    "una maniobra quedó en el futuro."
+                )
+
+            m_list.append({
+                "id": clean_text(row.get("id")) or str(uuid4()),
+                "ocurrido_en": when.isoformat(),
+                "accion": action,
+            })
+
+            hora_anterior = hora_maniobra
         payload = {"id": draft.get("id"), "revision": draft["revision"], "ocurrido_en": dt.isoformat(),
                    "tipo": kind, "equipos": selected, "causa": cause.strip(), "descripcion": description.strip(),
                    "protecciones": p_list, "maniobras": m_list, "observaciones": observations.strip()}
