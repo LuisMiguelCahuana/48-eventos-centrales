@@ -204,3 +204,161 @@ st.info(
     "del dispositivo. El siguiente paso será iniciar turno "
     "y registrar eventos."
 )
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from uuid import uuid4
+
+st.divider()
+st.subheader("Registrar evento")
+
+zona_peru = ZoneInfo("America/Lima")
+ahora = datetime.now(zona_peru)
+
+# Una clave por formulario evita duplicar un envío reintentado.
+if "clave_evento" not in st.session_state:
+    st.session_state.clave_evento = str(uuid4())
+
+if "version_formulario" not in st.session_state:
+    st.session_state.version_formulario = 0
+
+# Reiniciar el formulario al cambiar de dispositivo o central.
+contexto_formulario = (
+    dispositivo["asignacion_id"],
+    central["id"],
+)
+
+if (
+    st.session_state.get("contexto_formulario_evento")
+    != contexto_formulario
+):
+    st.session_state.contexto_formulario_evento = (
+        contexto_formulario
+    )
+    st.session_state.clave_evento = str(uuid4())
+    st.session_state.version_formulario += 1
+    st.session_state.pop("ultimo_evento_guardado", None)
+
+st.write("**Central:**", central["nombre"])
+st.write("**Trabajador:**", contexto["nombre"])
+
+guardado = st.session_state.get("ultimo_evento_guardado")
+
+if guardado:
+    st.success("Evento guardado correctamente en Supabase.")
+    st.write("**Código del evento:**", guardado["evento_id"])
+
+    if st.button("Registrar otro evento"):
+        st.session_state.pop("ultimo_evento_guardado", None)
+        st.session_state.clave_evento = str(uuid4())
+        st.session_state.version_formulario += 1
+        st.rerun()
+
+else:
+    equipos_por_id = {
+        equipo["id"]: equipo["codigo"]
+        for equipo in equipos
+    }
+
+    with st.form(
+        f"nuevo_evento_{st.session_state.version_formulario}"
+    ):
+        fecha = st.date_input(
+            "Fecha del hecho",
+            value=ahora.date(),
+        )
+
+        hora = st.time_input(
+            "Hora del hecho — Perú",
+            value=ahora.time().replace(
+                second=0,
+                microsecond=0,
+                tzinfo=None,
+            ),
+            step=60,
+        )
+
+        tipo = st.selectbox(
+            "Tipo de evento",
+            options=[
+                "Salida no programada",
+                "Parada programada",
+                "Anomalía sin parada",
+                "Otra ocurrencia",
+            ],
+        )
+
+        seleccionados = st.multiselect(
+            "Equipos afectados",
+            options=list(equipos_por_id),
+            format_func=lambda identificador: (
+                equipos_por_id[identificador]
+            ),
+            help=(
+                "Deja vacío si es una ocurrencia general "
+                "de la central sin equipo específico."
+            ),
+        )
+
+        descripcion = st.text_area(
+            "Descripción de lo ocurrido",
+            placeholder=(
+                "Ejemplo: Sale fuera de servicio el GH-01 "
+                "con 501 kW. Se reporta oscilación de tensión."
+            ),
+            max_chars=10000,
+            height=150,
+        )
+
+        guardar = st.form_submit_button("Guardar evento")
+
+    if guardar:
+        if not descripcion.strip():
+            st.warning("Escribe la descripción del evento.")
+        else:
+            fecha_hora = datetime.combine(
+                fecha,
+                hora,
+                tzinfo=zona_peru,
+            )
+
+            try:
+                with st.spinner("Guardando evento..."):
+                    resultado = cliente.rpc(
+                        "registrar_evento",
+                        {
+                            "p_token": token_guardado,
+                            "p_clave": (
+                                st.session_state.clave_evento
+                            ),
+                            "p_fecha_hora": (
+                                fecha_hora.isoformat()
+                            ),
+                            "p_tipo": tipo,
+                            "p_descripcion": (
+                                descripcion.strip()
+                            ),
+                            "p_equipos": seleccionados,
+                        },
+                    ).execute().data
+
+                if (
+                    isinstance(resultado, dict)
+                    and resultado.get("evento_id")
+                ):
+                    st.session_state.ultimo_evento_guardado = (
+                        resultado
+                    )
+                    st.rerun()
+                else:
+                    st.error(
+                        "No se recibió confirmación. "
+                        "Reintenta sin cambiar los datos."
+                    )
+
+            except Exception:
+                st.error(
+                    "No se confirmó el registro. Revisa la "
+                    "conexión, la vigencia del dispositivo y "
+                    "que la fecha no esté en el futuro. "
+                    "Si reintentas, conserva los mismos datos."
+                )
