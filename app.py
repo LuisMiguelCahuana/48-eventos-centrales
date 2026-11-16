@@ -92,34 +92,115 @@ except Exception:
 
 st.success(f"Bienvenido: {contexto['nombre']}")
 
-centrales = contexto.get("centrales", [])
+st.subheader("Vinculación del dispositivo")
+st.caption(
+    "Prueba inicial: la vinculación dura durante esta sesión."
+)
 
-if not centrales:
-    st.warning("No tienes centrales activas asignadas.")
+with st.form("vincular_dispositivo", clear_on_submit=True):
+    credencial = st.text_input(
+        "Credencial del celular",
+        type="password",
+        help="Introduce la credencial generada en Supabase.",
+    )
+    vincular = st.form_submit_button("Vincular dispositivo")
+
+if vincular:
+    token = credencial.strip()
+
+    if len(token) != 64:
+        st.warning("La credencial debe tener 64 caracteres.")
+    else:
+        # Elimina una vinculación anterior antes de probar otra.
+        st.session_state.pop("token_dispositivo", None)
+
+        try:
+            cliente.rpc(
+                "validar_dispositivo",
+                {"p_token": token},
+            ).execute()
+
+            st.session_state.token_dispositivo = token
+            st.rerun()
+
+        except Exception:
+            st.error(
+                "No se pudo vincular. Comprueba la credencial, "
+                "su vigencia y tu permiso en la central."
+            )
+
+token_guardado = st.session_state.get("token_dispositivo")
+
+if not token_guardado:
+    st.info("Vincula el dispositivo para continuar.")
     st.stop()
 
-for central in centrales:
-    st.subheader(f"Central: {central['nombre']}")
+# Revalidar en el servidor en cada ejecución.
+# No confiar únicamente en una central guardada en la sesión.
+try:
+    dispositivo = cliente.rpc(
+        "validar_dispositivo",
+        {"p_token": token_guardado},
+    ).execute().data
 
-    equipos = central.get("equipos", [])
+    if (
+        not isinstance(dispositivo, dict)
+        or not dispositivo.get("central_id")
+    ):
+        st.error("La respuesta del dispositivo no es válida.")
+        st.stop()
 
-    if equipos:
-        st.dataframe(
-            [
-                {
-                    "Equipo": equipo["codigo"],
-                    "Tipo": equipo["tipo"],
-                }
-                for equipo in equipos
-            ],
-            hide_index=True,
-            use_container_width=True,
-        )
-    else:
-        st.info("Esta central todavía no tiene equipos activos.")
+except Exception:
+    st.session_state.pop("token_dispositivo", None)
+    st.error(
+        "No se pudo validar el dispositivo. "
+        "Comprueba la conexión o vuelve a vincularlo."
+    )
+    st.stop()
+
+st.success(
+    f"Dispositivo vinculado: {dispositivo['dispositivo']}"
+)
+
+if st.button("Desvincular de esta sesión"):
+    st.session_state.pop("token_dispositivo", None)
+    st.rerun()
+
+centrales = contexto.get("centrales", [])
+
+central = next(
+    (
+        c for c in centrales
+        if c["id"] == dispositivo["central_id"]
+    ),
+    None,
+)
+
+if central is None:
+    st.error("La central no está disponible para tu usuario.")
+    st.stop()
+
+st.subheader(f"Central: {central['nombre']}")
+
+equipos = central.get("equipos", [])
+
+if equipos:
+    st.dataframe(
+        [
+            {
+                "Equipo": equipo["codigo"],
+                "Tipo": equipo["tipo"],
+            }
+            for equipo in equipos
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
+else:
+    st.info("Esta central no tiene equipos activos.")
 
 st.info(
-    "Esta pantalla muestra las centrales autorizadas de tu usuario. "
-    "El reconocimiento del celular y el registro de eventos "
-    "se incorporarán después."
+    "La central se obtiene de la credencial validada "
+    "del dispositivo. El siguiente paso será iniciar turno "
+    "y registrar eventos."
 )
