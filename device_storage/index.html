@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Configuración local</title></head>
+<body><script>
+// Componente Streamlit v1 sin dependencias externas. No hay token en la URL.
+const PREFIX = 'eventos-centrales:dispositivo:v1:';
+let lastValue = null;
+let lastCommand = null;
+function send(type, rest = {}) {
+  window.parent.postMessage({isStreamlitMessage: true, type, ...rest}, '*');
+}
+function publish(value) {
+  const serial = JSON.stringify(value);
+  if (serial !== lastValue) {
+    lastValue = serial;
+    send('streamlit:setComponentValue', {value, dataType: 'json'});
+  }
+}
+window.addEventListener('message', (event) => {
+  if (event.source !== window.parent || event.data?.type !== 'streamlit:render') return;
+  const args = event.data.args || {};
+  const storageKey = PREFIX + args.namespace;
+  try {
+    if (args.command && args.command.id !== lastCommand) {
+      if (args.command.action === 'save') {
+        if (!/^[a-f0-9]{64}$/.test(args.command.token || '')) throw new Error('invalid');
+        localStorage.setItem(storageKey, args.command.token);
+      } else if (args.command.action === 'clear') {
+        localStorage.removeItem(storageKey);
+      }
+      lastCommand = args.command.id;
+    }
+    publish({ready: true, token: localStorage.getItem(storageKey) || '',
+             command_id: lastCommand, storage_error: false});
+  } catch (_) {
+    publish({ready: true, token: '', command_id: lastCommand, storage_error: true});
+  }
+  send('streamlit:setFrameHeight', {height: 0});
+});
+send('streamlit:componentReady', {apiVersion: 1});
+send('streamlit:setFrameHeight', {height: 0});
+</script></body></html>
