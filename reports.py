@@ -3,6 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
@@ -172,16 +173,46 @@ def descargar_foto(url):
     return validate_image(bytes(contenido))
 
 
+def configurar_encabezado_y_pie(seccion):
+    encabezado = seccion.header
+    encabezado.distance = Cm(0.35)
+    parrafo = encabezado.paragraphs[0]
+    parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    parrafo.paragraph_format.space_after = Pt(0)
+    imagen = Path(__file__).parent / "assets" / "encabezado_global_energy.png"
+    parrafo.add_run().add_picture(str(imagen), width=Cm(16.5))
+
+    pie = seccion.footer
+    pie.distance = Cm(0.6)
+    parrafo_pie = pie.paragraphs[0]
+    parrafo_pie.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    parrafo_pie.paragraph_format.space_before = Pt(0)
+    parrafo_pie.paragraph_format.space_after = Pt(0)
+    run = parrafo_pie.add_run("Global Energy  |  Página ")
+    run.font.name = "Arial"
+    run.font.size = Pt(8)
+    campo_pagina = OxmlElement("w:fldSimple")
+    campo_pagina.set(qn("w:instr"), "PAGE")
+    parrafo_pie._p.append(campo_pagina)
+    run = parrafo_pie.add_run(" de ")
+    run.font.name = "Arial"
+    run.font.size = Pt(8)
+    campo_total = OxmlElement("w:fldSimple")
+    campo_total.set(qn("w:instr"), "NUMPAGES")
+    parrafo_pie._p.append(campo_total)
+
+
 def generar_word(datos, secrets):
     """Construye el documento desde la captura autorizada por Supabase."""
     documento = Document()
     seccion = documento.sections[0]
     seccion.page_width = Cm(21)
     seccion.page_height = Cm(29.7)
-    seccion.top_margin = Cm(1.21)
+    seccion.top_margin = Cm(3.0)
     seccion.bottom_margin = Cm(1.5)
     seccion.left_margin = Cm(2.5)
     seccion.right_margin = Cm(2.0)
+    configurar_encabezado_y_pie(seccion)
 
     normal = documento.styles["Normal"]
     normal.font.name = "Arial"
@@ -201,12 +232,12 @@ def generar_word(datos, secrets):
     agregar_titulo_informe(documento, tipo, numero, fecha)
 
     for etiqueta, valor in [
-        ("FECHA", fecha.strftime("%d/%m/%Y")),
-        ("HORA INICIO", fecha.strftime("%H:%M Horas")),
-        ("INSTALACION", instalacion),
-        ("UNIDAD DE NEGOCIO", datos.get("unidad_negocio")),
+        ("1.   FECHA", fecha.strftime("%d/%m/%Y")),
+        ("2.   HORA INICIO", fecha.strftime("%H:%M Horas")),
+        ("3.   INSTALACION", instalacion),
+        ("4.   UNIDAD DE NEGOCIO", datos.get("unidad_negocio")),
         (
-            "CAUSA DE LA FALLA",
+            "5.   CAUSA DE LA FALLA",
             datos.get("causa_confirmada") or datos.get("causa_inicial") or "",
         ),
     ]:
@@ -219,7 +250,7 @@ def generar_word(datos, secrets):
 
     agregar_parrafo_etiqueta(
         documento,
-        "CONFIGURACION PRE- FALLA",
+        "6.   CONFIGURACION PRE- FALLA",
         espacio_antes=12,
     )
     prefalla = tabla_con_encabezados(
@@ -248,7 +279,7 @@ def generar_word(datos, secrets):
     documento.add_paragraph()
     agregar_parrafo_etiqueta(
         documento,
-        "DESCRIPCION",
+        "7.   DESCRIPCION",
         espacio_antes=5,
     )
     descripcion = documento.add_paragraph(style="Body Text")
@@ -258,7 +289,7 @@ def generar_word(datos, secrets):
 
     agregar_parrafo_etiqueta(
         documento,
-        "SEÑALIZACION DE LAS PROTECCIONES",
+        "8.   SEÑALIZACION DE LAS PROTECCIONES",
         espacio_antes=6,
     )
     protecciones = tabla_con_encabezados(
@@ -286,7 +317,7 @@ def generar_word(datos, secrets):
 
     agregar_parrafo_etiqueta(
         documento,
-        "MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO",
+        "9.   MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO",
         espacio_antes=6,
     )
     maniobras = sorted(
@@ -335,7 +366,7 @@ def generar_word(datos, secrets):
     documento.add_page_break()
     agregar_parrafo_etiqueta(
         documento,
-        "OBSERVACIONES",
+        "10.   OBSERVACIONES",
         espacio_antes=12,
     )
     observaciones = texto(datos.get("observaciones"))
@@ -366,7 +397,7 @@ def generar_word(datos, secrets):
 
     agregar_parrafo_etiqueta(
         documento,
-        "RECOMENDACIONES",
+        "11.   RECOMENDACIONES",
         "Ninguno.",
         espacio_antes=6,
     )
