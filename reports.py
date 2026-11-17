@@ -178,7 +178,7 @@ def configurar_encabezado_y_pie(seccion):
     encabezado.distance = Cm(0.35)
     parrafo = encabezado.paragraphs[0]
     parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    parrafo.paragraph_format.space_after = Pt(0)
+    parrafo.paragraph_format.space_after = Pt(12)
     imagen = Path(__file__).parent / "assets" / "encabezado_global_energy.png"
     # El modelo adjunto usa un encabezado compacto; se alinea con el ancho
     # de la tabla de identificación del informe (8.7 + 4.04 cm).
@@ -210,7 +210,9 @@ def generar_word(datos, secrets):
     seccion = documento.sections[0]
     seccion.page_width = Cm(21)
     seccion.page_height = Cm(29.7)
-    seccion.top_margin = Cm(2.5)
+    # Reserva más distancia bajo el banner antes de la tabla con el número
+    # del informe, la fecha y la hora.
+    seccion.top_margin = Cm(3.3)
     seccion.bottom_margin = Cm(1.5)
     seccion.left_margin = Cm(2.5)
     seccion.right_margin = Cm(2.0)
