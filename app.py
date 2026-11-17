@@ -606,3 +606,12 @@ else:
             st.image(signed_url(photo, st.secrets), caption=photo.get("descripcion") or "Evidencia del evento", width=360)
         except Exception:
             st.caption("No se pudo mostrar una evidencia guardada.")
+
+from reports import generar_word
+
+st.divider()
+
+with st.expander(
+    "Generar informe Word — supervisor / coordinador",
+    expanded=False,
+):
