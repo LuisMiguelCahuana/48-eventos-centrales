@@ -271,12 +271,6 @@ install = draft.get("instalacion") or context["instalacion"]
 # Nombre informativo. El servidor obtiene la central desde la credencial.
 
 occurrence = local_dt(draft["ocurrido_en"])
-equipment = {e["id"]: e["codigo"] for e in context.get("equipos", [])}
-# Mostrar grupos históricos aunque hoy estén inactivos, sin permitir sustituirlos a ciegas.
-missing = set(draft.get("equipos", [])) - set(equipment)
-if missing:
-    st.warning("El evento contiene equipos que ya no están activos. El administrador debe revisar su catálogo antes de editarlo.")
-    st.stop()
 types = context.get("tipos", [])
 if draft.get("tipo") and draft["tipo"] not in types:
     types = types + [draft["tipo"]]
@@ -332,17 +326,20 @@ for equipo in context.get("equipos", []):
         estado_visible = "Paralizado"
     elif potencia_anterior is not None:
         estado_visible = "Con potencia"
-    else:
+    elif estado_anterior.upper() == "SIN_COMPLETAR":
         estado_visible = "Sin completar"
+    else:
+        # En eventos nuevos, cada grupo empieza en Paralizado como valor inicial.
+        estado_visible = "Paralizado"
 
     prefalla_rows.append({
         "equipo_id": equipo["id"],
         "Grupo": codigo,
         "Estado": estado_visible,
         "Potencia MW": (
-            float(potencia_anterior)
+            format(Decimal(str(potencia_anterior)).normalize(), "f")
             if potencia_anterior is not None
-            else None
+            else ""
         ),
     })
 
@@ -355,7 +352,7 @@ prefalla_df = prefalla_df.astype({
     "equipo_id": "string",
     "Grupo": "string",
     "Estado": "string",
-    "Potencia MW": "Float64",
+    "Potencia MW": "string",
 })
 
 with st.form("full_event_" + editor_key):
@@ -368,7 +365,9 @@ with st.form("full_event_" + editor_key):
         if "Otra ocurrencia" in types
         else types[0]
     )
-    selected = st.multiselect("Equipos afectados", list(equipment), default=draft.get("equipos", []), format_func=equipment.get)
+    # Se conserva la selección histórica para ediciones; los eventos nuevos no
+    # muestran un campo redundante con la configuración pre-falla y maniobras.
+    selected = draft.get("equipos", [])
     st.subheader("CONFIGURACIÓN PRE-FALLA")
 
     st.caption(
@@ -396,16 +395,20 @@ with st.form("full_event_" + editor_key):
                 ],
                 required=True,
             ),
-            "Potencia MW": st.column_config.NumberColumn(
-                min_value=0.0,
-                step=0.001,
-                format="%.6f",
+            "Potencia MW": st.column_config.TextColumn(
+                help="Si eliges Con potencia, escribe el valor en MW. Ejemplo: 0.5.",
             ),
         },
     )
     cause = st.text_area("CAUSA DE LA FALLA", value=draft.get("causa_inicial") or "", max_chars=10000,
                          help="Escribe la causa reportada; si todavía se desconoce, puedes dejarla vacía.")
-    description = st.text_area("DESCRIPCIÓN", value=draft.get("descripcion") or "", max_chars=10000, height=130)
+    description = st.text_area(
+        "DESCRIPCIÓN",
+        value=draft.get("descripcion") or "",
+        max_chars=10000,
+        height=130,
+        help="Describe lo ocurrido e identifica el grupo o equipo involucrado, por ejemplo GH-01.",
+    )
     st.subheader("SEÑALIZACIÓN DE LAS PROTECCIONES")
     st.caption("Relé, señalización e interruptor pueden quedar vacíos. Si registras una fila, selecciona Abierto o Cerrado. Usa + para añadir filas.")
     protections = st.data_editor(protection_df, key="protections_" + editor_key, num_rows="dynamic", hide_index=True,
@@ -501,11 +504,8 @@ if submitted:
 
         for fila in prefalla_editada.to_dict("records"):
             estado = clean_text(fila.get("Estado"))
-            valor = fila.get("Potencia MW")
-            tiene_valor = (
-                valor is not None
-                and not pd.isna(valor)
-            )
+            valor = clean_text(fila.get("Potencia MW"))
+            tiene_valor = bool(valor)
 
             if estado not in estados:
                 raise ValueError(
@@ -527,12 +527,17 @@ if submitted:
                         f"Potencia no válida en {fila['Grupo']}."
                     ) from None
 
-                if not decimal.is_finite() or decimal < 0:
+                if (
+                    not decimal.is_finite()
+                    or decimal < 0
+                    or decimal.as_tuple().exponent < -6
+                ):
                     raise ValueError(
-                        f"Potencia no válida en {fila['Grupo']}."
+                        f"La potencia de {fila['Grupo']} debe ser positiva "
+                        "y tener como máximo seis decimales."
                     )
 
-                potencia = format(decimal, "f")
+                potencia = format(decimal.normalize(), "f")
 
             elif tiene_valor:
                 raise ValueError(
