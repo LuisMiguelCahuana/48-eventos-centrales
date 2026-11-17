@@ -702,6 +702,12 @@ with st.expander(
                 key="numero_informe_supervisor",
                 help="Puedes dejarlo vacío para generar el documento sin número.",
             ).strip()
+            recomendaciones = st.text_area(
+                "RECOMENDACIONES",
+                max_chars=5000,
+                key="recomendaciones_informe",
+                help="Campo opcional. Si lo dejas vacío, el informe mostrará Ninguno.",
+            ).strip()
 
             if st.button(
                 "Generar informe Word",
@@ -712,6 +718,7 @@ with st.expander(
                     draft["id"],
                     tipo_informe,
                     numero_informe,
+                    recomendaciones,
                 )
                 solicitud_guardada = st.session_state.get(
                     "informe_solicitud"
@@ -725,7 +732,7 @@ with st.expander(
 
                 try:
                     respuesta = requests.post(
-                        f"{URL}/rest/v1/rpc/informe_preparar_v4",
+                        f"{URL}/rest/v1/rpc/informe_preparar_v5",
                         headers={
                             "apikey": KEY,
                             "Authorization": (
@@ -739,6 +746,7 @@ with st.expander(
                             "p_tipo": tipo_informe,
                             "p_numero": numero_informe,
                             "p_solicitud": solicitud_guardada["id"],
+                            "p_recomendaciones": recomendaciones,
                         },
                         timeout=(10, 30),
                     )

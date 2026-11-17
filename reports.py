@@ -260,7 +260,7 @@ def generar_word(datos, secrets):
     prefalla = tabla_con_encabezados(
         documento,
         ["INSTALACIÓN ELÉCTRICA", "P (MW)"],
-        [4.5, 2.15],
+        [3.8, 1.7],
         fuente="Courier New",
         tamano=9,
     )
@@ -399,9 +399,11 @@ def generar_word(datos, secrets):
             if foto.get("descripcion"):
                 documento.add_paragraph(texto(foto["descripcion"]))
 
+    recomendacion = texto(datos.get("recomendaciones")).strip() or "Ninguno"
     agregar_parrafo_etiqueta(
         documento,
         "11.   RECOMENDACIONES",
+        recomendacion,
         espacio_antes=6,
     )
 
