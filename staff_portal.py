@@ -1,0 +1,235 @@
+"""Portal autenticado para supervisión y coordinación."""
+from datetime import datetime, timedelta
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import requests
+import streamlit as st
+
+from reports import generar_word
+
+ZONA = ZoneInfo("America/Lima")
+
+
+def _rpc(url, key, access_token, nombre, payload=None):
+    respuesta = requests.post(
+        f"{url}/rest/v1/rpc/{nombre}",
+        headers={
+            "apikey": key,
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        json=payload or {},
+        timeout=(10, 30),
+    )
+    if not respuesta.ok:
+        try:
+            detalle = respuesta.json().get("message", "")
+        except Exception:
+            detalle = ""
+        raise RuntimeError(detalle or f"Error de Supabase ({respuesta.status_code}).")
+    return respuesta.json()
+
+
+def _login(url, key, email, password):
+    response = requests.post(
+        f"{url}/auth/v1/token",
+        params={"grant_type": "password"},
+        headers={"apikey": key, "Content-Type": "application/json"},
+        json={"email": email.strip(), "password": password},
+        timeout=(10, 30),
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def _signup(url, key, name, email, password, requested_role):
+    response = requests.post(
+        f"{url}/auth/v1/signup",
+        headers={"apikey": key, "Content-Type": "application/json"},
+        json={
+            "email": email.strip(),
+            "password": password,
+            "data": {
+                "full_name": name.strip(),
+                "requested_role": requested_role,
+            },
+        },
+        timeout=(10, 30),
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def render_staff_portal(url, key, secrets):
+    st.header("Supervisor / Coordinador")
+    session = st.session_state.get("staff_session")
+    if session and session["expires_at"] <= datetime.now().timestamp():
+        st.session_state.pop("staff_session", None)
+        session = None
+
+    if not session:
+        login_tab, signup_tab = st.tabs(["Iniciar sesión", "Crear cuenta por primera vez"])
+        with login_tab:
+            with st.form("staff_login", clear_on_submit=True):
+                email = st.text_input("Correo electrónico")
+                password = st.text_input("Contraseña", type="password")
+                submitted = st.form_submit_button("Ingresar")
+            if submitted:
+                try:
+                    auth = _login(url, key, email, password)
+                    st.session_state.staff_session = {
+                        "access_token": auth["access_token"],
+                        "expires_at": datetime.now().timestamp() + int(auth.get("expires_in", 3600)),
+                    }
+                    st.rerun()
+                except Exception:
+                    st.error("No se pudo iniciar sesión. Revisa el correo y la contraseña.")
+        with signup_tab:
+            with st.form("staff_signup", clear_on_submit=True):
+                name = st.text_input("Nombres y apellidos")
+                email_new = st.text_input("Correo electrónico")
+                requested_role = st.selectbox(
+                    "Rol solicitado",
+                    ["supervisor", "coordinador"],
+                    format_func=lambda role: "Supervisor" if role == "supervisor" else "Coordinador",
+                )
+                password_new = st.text_input("Crear contraseña", type="password", help="Mínimo 8 caracteres.")
+                password_confirm = st.text_input("Repetir contraseña", type="password")
+                submitted_new = st.form_submit_button("Crear cuenta")
+            if submitted_new:
+                if not name.strip() or not email_new.strip():
+                    st.error("Completa el nombre y el correo.")
+                elif len(password_new) < 8 or password_new != password_confirm:
+                    st.error("La contraseña debe tener al menos 8 caracteres y ambas deben coincidir.")
+                else:
+                    try:
+                        auth = _signup(url, key, name, email_new, password_new, requested_role)
+                        if auth.get("access_token"):
+                            st.session_state.staff_session = {
+                                "access_token": auth["access_token"],
+                                "expires_at": datetime.now().timestamp() + int(auth.get("expires_in", 3600)),
+                            }
+                            st.rerun()
+                        st.success("Cuenta creada. Confirma tu correo si Supabase lo solicita. El administrador debe aprobar el rol solicitado y habilitar el acceso a las centrales.")
+                    except Exception:
+                        st.error("No se pudo crear la cuenta. Verifica el correo o si ya está registrado.")
+        return
+
+    token = session["access_token"]
+    try:
+        perfil = _rpc(url, key, token, "personal_contexto_v1")
+        centrales = _rpc(url, key, token, "supervisor_centrales_v1") or []
+    except Exception as exc:
+        st.error(str(exc) or "La cuenta todavía no está habilitada como supervisor o coordinador.")
+        if st.button("Cerrar sesión"):
+            st.session_state.pop("staff_session", None)
+            st.rerun()
+        return
+
+    st.success(f"Bienvenido: {perfil.get('nombre')} · Rol: {perfil.get('rol')}")
+    if st.button("Cerrar sesión de supervisor/coordinador"):
+        st.session_state.pop("staff_session", None)
+        st.session_state.pop("staff_event", None)
+        st.rerun()
+
+    if not centrales:
+        st.warning("No hay centrales activas configuradas.")
+        return
+
+    central = st.selectbox(
+        "Central",
+        centrales,
+        format_func=lambda c: f"{c['unidad_negocio']} · CH {c['nombre']}",
+        key="staff_central",
+    )
+    hoy = datetime.now(ZONA).date()
+    col1, col2 = st.columns(2)
+    desde = col1.date_input("Desde", value=hoy - timedelta(days=30), key="staff_desde")
+    hasta = col2.date_input("Hasta", value=hoy, key="staff_hasta")
+    if desde > hasta:
+        st.error("La fecha inicial no puede ser posterior a la fecha final.")
+        return
+
+    if st.button("Buscar eventos", key="staff_buscar"):
+        try:
+            st.session_state.staff_events = _rpc(
+                url, key, token, "supervisor_eventos_listar_v1",
+                {"p_central": central["id"], "p_desde": desde.isoformat(), "p_hasta": hasta.isoformat()},
+            ) or []
+            st.session_state.pop("staff_event", None)
+        except Exception as exc:
+            st.error(str(exc))
+
+    events = st.session_state.get("staff_events", [])
+    events = [e for e in events if e.get("central_id") == central["id"]]
+    if not events:
+        st.info("Busca eventos del periodo seleccionado para revisar o modificar.")
+        return
+
+    event_index = st.selectbox(
+        "Evento registrado",
+        range(len(events)),
+        format_func=lambda i: (
+            datetime.fromisoformat(events[i]["ocurrido_en"].replace("Z", "+00:00"))
+            .astimezone(ZONA).strftime("%d/%m/%Y %H:%M")
+            + " · " + (events[i].get("descripcion") or "")[:90]
+        ),
+        key="staff_event_index",
+    )
+    event = events[event_index]
+    with st.form("staff_edit_event"):
+        st.caption("Puedes corregir la causa, descripción, observaciones y recomendaciones del evento.")
+        cause = st.text_area("CAUSA DE LA FALLA", value=event.get("causa_inicial") or "", max_chars=10000)
+        description = st.text_area("DESCRIPCIÓN", value=event.get("descripcion") or "", max_chars=10000, height=150)
+        observations = st.text_area("OBSERVACIONES", value=event.get("observaciones") or "", max_chars=10000)
+        recommendations = st.text_area("RECOMENDACIONES", value=event.get("recomendaciones") or "", max_chars=5000)
+        save_edit = st.form_submit_button("Guardar modificaciones")
+    if save_edit:
+        try:
+            _rpc(url, key, token, "supervisor_evento_actualizar_v1", {
+                "p_evento": event["id"],
+                "p_datos": {
+                    "causa": cause.strip(), "descripcion": description.strip(),
+                    "observaciones": observations.strip(), "recomendaciones": recommendations.strip(),
+                },
+            })
+            st.session_state.pop("staff_events", None)
+            st.success("Cambios guardados.")
+            st.rerun()
+        except Exception as exc:
+            st.error(str(exc))
+
+    st.divider()
+    st.subheader("Generar informe Word")
+    tipo = st.selectbox("Tipo de informe", ["IPF", "IFF"], key="staff_tipo_informe")
+    if st.button("Generar informe Word", type="primary", key="staff_generar_word"):
+        try:
+            identidad = (event["id"], tipo)
+            solicitud = st.session_state.get("staff_report_request")
+            if not solicitud or solicitud.get("identity") != identidad:
+                solicitud = {"identity": identidad, "id": str(uuid4())}
+                st.session_state.staff_report_request = solicitud
+            snapshot = _rpc(url, key, token, "informe_preparar_v6", {
+                "p_evento": event["id"], "p_tipo": tipo,
+                "p_solicitud": solicitud["id"],
+            })
+            word = generar_word(snapshot, secrets)
+            fecha = datetime.fromisoformat(snapshot["ocurrido_en"].replace("Z", "+00:00")).astimezone(ZONA)
+            nombre = (
+                f"{tipo} N° {snapshot['numero_informe']} Evento CH "
+                f"{snapshot['central']} {fecha:%d-%m-%Y}.docx"
+            )
+            st.session_state.staff_word = {"event_id": event["id"], "name": nombre, "bytes": word}
+            st.success("Informe Word generado.")
+        except Exception as exc:
+            st.error(str(exc) or "No se pudo generar el informe. Revisa los permisos del usuario.")
+
+    generated = st.session_state.get("staff_word")
+    if generated and generated.get("event_id") == event["id"]:
+        st.download_button(
+            "Descargar informe Word", data=generated["bytes"],
+            file_name=generated["name"],
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            key="staff_download_word",
+        )

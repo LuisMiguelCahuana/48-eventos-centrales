@@ -148,7 +148,10 @@ def agregar_titulo_informe(documento, tipo, numero, fecha):
     tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
     aplicar_ancho(tabla, [8.7, 4.04])
     izquierda, derecha = tabla.rows[0].cells
-    izquierda.text = f"{tipo} N° {numero or 'S/N'} – {fecha.year}"
+    numero_visible = numero or "S/N"
+    if numero_visible != "S/N" and "-" not in numero_visible:
+        numero_visible = f"{numero_visible}–{fecha.year}"
+    izquierda.text = f"{tipo} N° {numero_visible}"
     derecha.text = (
         f"FECHA: {fecha:%d/%m/%Y}\n"
         f"HORA: {fecha:%H:%M} H"
@@ -403,9 +406,13 @@ def generar_word(datos, secrets):
     agregar_parrafo_etiqueta(
         documento,
         "11.   RECOMENDACIONES",
-        recomendacion,
         espacio_antes=6,
     )
+    parrafo_recomendacion = documento.add_paragraph(style="Body Text")
+    parrafo_recomendacion.paragraph_format.left_indent = Cm(0.65)
+    parrafo_recomendacion.paragraph_format.space_before = Pt(0)
+    parrafo_recomendacion.paragraph_format.space_after = Pt(6)
+    parrafo_recomendacion.add_run(recomendacion).font.size = Pt(11)
 
     elaborado = documento.add_paragraph()
     elaborado.paragraph_format.space_before = Pt(6)
@@ -413,7 +420,7 @@ def generar_word(datos, secrets):
     elaborado.add_run(texto(datos.get("elaborado_por_nombre")))
     revisado = documento.add_paragraph()
     revisado.add_run("Revisado por : ").bold = True
-    revisado.add_run("________________________________________")
+    revisado.add_run(texto(datos.get("revisado_por_nombre")))
 
     salida = BytesIO()
     documento.save(salida)
