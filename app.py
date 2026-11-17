@@ -369,14 +369,14 @@ with st.form("full_event_" + editor_key):
         else types[0]
     )
     selected = st.multiselect("Equipos afectados", list(equipment), default=draft.get("equipos", []), format_func=equipment.get)
-        st.subheader("CONFIGURACIÓN PRE-FALLA")
+    st.subheader("CONFIGURACIÓN PRE-FALLA")
 
     st.caption(
         "Selecciona el estado de cada grupo. "
         "Si eliges Con potencia, escribe el valor en MW. "
         "Para Paralizado o Sin completar, deja la potencia vacía."
     )
-
+    
     prefalla_editada = st.data_editor(
         prefalla_df,
         key="prefalla_" + editor_key,
