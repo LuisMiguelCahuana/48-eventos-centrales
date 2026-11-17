@@ -186,7 +186,7 @@ def clean_text(value):
 def save_pending():
     pending = st.session_state.v3_pending
     try:
-        result = call("evento_guardar_v3", p_envio=pending["key"], p_datos=pending["data"])
+        result = call("evento_guardar_v4", p_envio=pending["key"], p_datos=pending["data"])
     except ErrorRPC as exc:
         st.error(str(exc))
         return
@@ -199,7 +199,7 @@ def save_pending():
 
 if "v3_saved_id" in st.session_state:
     try:
-        saved = call("evento_obtener_v3", p_evento=st.session_state.v3_saved_id)
+        saved = call("evento_obtener_v4", p_evento=st.session_state.v3_saved_id)
     except ErrorRPC as exc:
         st.success("El evento quedó guardado. Código: " + st.session_state.v3_saved_id)
         st.error("No se pudo recargar: " + str(exc))
@@ -229,7 +229,7 @@ with st.expander("Buscar y continuar un evento", expanded=False):
         acknowledge = st.checkbox("Descartar el formulario actual y abrir el seleccionado")
         if st.button("Abrir evento", disabled=not acknowledge or "v3_pending" in st.session_state):
             try:
-                data = call("evento_obtener_v3", p_evento=history[index]["id"])
+                data = call("evento_obtener_v4", p_evento=history[index]["id"])
                 set_draft(data)
                 st.rerun()
             except ErrorRPC as exc:
@@ -257,7 +257,7 @@ if "v3_pending" in st.session_state:
             st.session_state.pop("v3_pending", None)
             if draft.get("id"):
                 try:
-                    set_draft(call("evento_obtener_v3", p_evento=draft["id"]))
+                    set_draft(call("evento_obtener_v4", p_evento=draft["id"]))
                 except ErrorRPC as exc:
                     st.error(str(exc))
                     st.stop()
@@ -588,7 +588,7 @@ else:
                 try:
                     raw = validate_image(item.getvalue())
                     # Comprobar autorización antes de subir, no solamente al registrar metadatos.
-                    call("evento_obtener_v3", p_evento=draft["id"])
+                    call("evento_obtener_v4", p_evento=draft["id"])
                     photo = upload(raw, context["central_id"], draft["id"], caption, st.secrets)
                     call("foto_asociar_v3", p_evento=draft["id"], p_foto=photo)
                     st.success("Fotografía guardada: " + item.name)
@@ -597,7 +597,7 @@ else:
                     st.error("No se confirmó una fotografía. Comprueba formato, tamaño y Cloudinary; vuelve a pulsar Guardar fotografías para reintentar sin duplicarla.")
             if not failed:
                 try:
-                    set_draft(call("evento_obtener_v3", p_evento=draft["id"]))
+                    set_draft(call("evento_obtener_v4", p_evento=draft["id"]))
                     st.rerun()
                 except ErrorRPC as exc:
                     st.error(str(exc))
@@ -641,3 +641,143 @@ with st.expander(
             ingresar_supervisor = st.form_submit_button(
                 "Ingresar para generar informes"
             )
+        if ingresar_supervisor:
+            try:
+                respuesta = requests.post(
+                    f"{URL}/auth/v1/token",
+                    params={"grant_type": "password"},
+                    headers={
+                        "apikey": KEY,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "email": correo_supervisor.strip(),
+                        "password": clave_supervisor,
+                    },
+                    timeout=(10, 30),
+                )
+                respuesta.raise_for_status()
+                autenticacion = respuesta.json()
+                st.session_state.supervisor_auth = {
+                    "access_token": autenticacion["access_token"],
+                    "vence": time.time() + int(
+                        autenticacion.get("expires_in", 3600)
+                    ),
+                }
+                st.rerun()
+            except Exception:
+                st.error(
+                    "No se pudo iniciar sesión. Verifica el correo, la contraseña "
+                    "y que el usuario exista en Supabase Authentication."
+                )
+    else:
+        st.caption(
+            "El permiso de supervisor/coordinador se valida en Supabase "
+            "para la central del evento."
+        )
+        if st.button("Cerrar sesión de supervisor"):
+            st.session_state.pop("supervisor_auth", None)
+            st.session_state.pop("word_generado", None)
+            st.session_state.pop("informe_solicitud", None)
+            st.rerun()
+
+        if not draft.get("id"):
+            st.info(
+                "Abre primero un evento guardado para generar su informe."
+            )
+        else:
+            tipo_informe = st.selectbox(
+                "Tipo de informe",
+                ["IPF", "IFF"],
+                key="tipo_informe_supervisor",
+            )
+            numero_informe = st.text_input(
+                "Número del informe",
+                max_chars=50,
+                key="numero_informe_supervisor",
+                help="Puedes dejarlo vacío para generar el documento sin número.",
+            ).strip()
+
+            if st.button(
+                "Generar informe Word",
+                type="primary",
+                key="generar_informe_word",
+            ):
+                identidad = (
+                    draft["id"],
+                    tipo_informe,
+                    numero_informe,
+                )
+                solicitud_guardada = st.session_state.get(
+                    "informe_solicitud"
+                )
+                if not solicitud_guardada or solicitud_guardada["identidad"] != identidad:
+                    solicitud_guardada = {
+                        "identidad": identidad,
+                        "id": str(uuid4()),
+                    }
+                    st.session_state.informe_solicitud = solicitud_guardada
+
+                try:
+                    respuesta = requests.post(
+                        f"{URL}/rest/v1/rpc/informe_preparar_v4",
+                        headers={
+                            "apikey": KEY,
+                            "Authorization": (
+                                "Bearer "
+                                + sesion_supervisor["access_token"]
+                            ),
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "p_evento": draft["id"],
+                            "p_tipo": tipo_informe,
+                            "p_numero": numero_informe,
+                            "p_solicitud": solicitud_guardada["id"],
+                        },
+                        timeout=(10, 30),
+                    )
+                    respuesta.raise_for_status()
+                    datos_informe = respuesta.json()
+                    archivo = generar_word(datos_informe, st.secrets)
+                    central_archivo = re.sub(
+                        r"[^A-Za-z0-9_-]+",
+                        "_",
+                        str(datos_informe.get("central", "central")),
+                    )
+                    nombre_archivo = (
+                        f"{tipo_informe}_{central_archivo}_"
+                        f"{datos_informe.get('numero_informe') or 'SN'}_"
+                        f"{draft['id'][:8]}.docx"
+                    )
+                    st.session_state.word_generado = {
+                        "evento_id": draft["id"],
+                        "nombre": nombre_archivo,
+                        "bytes": archivo,
+                    }
+                    st.success("Informe Word generado.")
+                except requests.HTTPError:
+                    st.error(
+                        "Supabase no autorizó la generación. Verifica que la cuenta "
+                        "esté vinculada a una persona y tenga rol supervisor o coordinador "
+                        "en la central de este evento."
+                    )
+                except Exception:
+                    st.error(
+                        "No se pudo generar el documento. Revisa la conexión y, "
+                        "si el evento tiene fotos, la configuración de Cloudinary. "
+                        "Puedes volver a intentar."
+                    )
+
+            word = st.session_state.get("word_generado")
+            if word and word.get("evento_id") == draft.get("id"):
+                st.download_button(
+                    "Descargar informe Word",
+                    data=word["bytes"],
+                    file_name=word["nombre"],
+                    mime=(
+                        "application/vnd.openxmlformats-officedocument."
+                        "wordprocessingml.document"
+                    ),
+                    key="descargar_informe_word",
+                )
