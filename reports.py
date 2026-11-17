@@ -8,7 +8,8 @@ from zoneinfo import ZoneInfo
 import requests
 from docx import Document
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.shared import Cm, Pt
 
 from photos import signed_url, validate_image
@@ -38,16 +39,33 @@ def potencia_texto(valor):
     return format(numero.normalize(), "f")
 
 
-def agregar_parrafo_etiqueta(documento, etiqueta, valor=""):
-    parrafo = documento.add_paragraph()
-    parrafo.paragraph_format.space_after = Pt(2)
+def agregar_parrafo_etiqueta(
+    documento,
+    etiqueta,
+    valor="",
+    *,
+    espacio_antes=6,
+    tamano=11,
+):
+    parrafo = documento.add_paragraph(style="Body Text")
+    parrafo.paragraph_format.space_before = Pt(espacio_antes)
+    parrafo.paragraph_format.space_after = Pt(0)
     parrafo.paragraph_format.line_spacing = 1.0
+    parrafo.paragraph_format.tab_stops.add_tab_stop(
+        Cm(5.0), WD_TAB_ALIGNMENT.LEFT
+    )
+    parrafo.paragraph_format.tab_stops.add_tab_stop(
+        Cm(5.5), WD_TAB_ALIGNMENT.LEFT
+    )
     parrafo.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     parrafo.add_run(etiqueta).bold = True
     if valor:
-        parrafo.add_run(" : " + texto(valor))
+        parrafo.add_run("\t:\t" + texto(valor))
     else:
-        parrafo.add_run(" :")
+        parrafo.add_run("\t:")
+    for run in parrafo.runs:
+        run.font.name = "Arial"
+        run.font.size = Pt(tamano)
     return parrafo
 
 
@@ -87,7 +105,15 @@ def tabla_con_encabezados(documento, encabezados, anchos_cm, *, fuente="Arial", 
     return tabla
 
 
-def agregar_fila(tabla, valores, *, fuente="Arial", tamano=9, primera_centrada=False):
+def agregar_fila(
+    tabla,
+    valores,
+    *,
+    fuente="Arial",
+    tamano=9,
+    primera_centrada=False,
+    todas_centradas=False,
+):
     celdas = tabla.add_row().cells
     for indice, (celda, valor) in enumerate(zip(celdas, valores)):
         celda.text = texto(valor)
@@ -95,24 +121,26 @@ def agregar_fila(tabla, valores, *, fuente="Arial", tamano=9, primera_centrada=F
             celda,
             fuente=fuente,
             tamano=tamano,
-            centrado=(primera_centrada and indice == 0),
+            centrado=todas_centradas or (primera_centrada and indice == 0),
         )
 
 
 def agregar_titulo_informe(documento, tipo, numero, fecha):
     tabla = documento.add_table(rows=1, cols=2)
     tabla.style = "Table Grid"
-    tabla.alignment = 1
-    aplicar_ancho(tabla, [8.7, 7.4])
+    tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
+    aplicar_ancho(tabla, [8.7, 4.04])
     izquierda, derecha = tabla.rows[0].cells
-    izquierda.text = f"{tipo} N.° {numero or 'S/N'} – {fecha.year}"
+    izquierda.text = f"{tipo} N° {numero or 'S/N'} – {fecha.year}"
     derecha.text = (
         f"FECHA: {fecha:%d/%m/%Y}\n"
         f"HORA: {fecha:%H:%M} H"
     )
-    estilo_celda(izquierda, negrita=True, tamano=11, centrado=True)
+    estilo_celda(izquierda, negrita=True, tamano=12, centrado=True)
     estilo_celda(derecha, tamano=9, centrado=True)
-    documento.add_paragraph().paragraph_format.space_after = Pt(0)
+    espacio = documento.add_paragraph()
+    espacio.paragraph_format.space_after = Pt(0)
+    espacio.paragraph_format.line_spacing = 1.0
 
 
 def descargar_foto(url):
@@ -144,6 +172,10 @@ def generar_word(datos, secrets):
     normal.font.size = Pt(10)
     normal.paragraph_format.line_spacing = 1.0
     normal.paragraph_format.space_after = Pt(2)
+    body = documento.styles["Body Text"]
+    body.font.name = "Arial"
+    body.font.size = Pt(11)
+    body.paragraph_format.line_spacing = 1.0
 
     fecha = fecha_local(datos["ocurrido_en"])
     tipo = texto(datos.get("tipo_informe")).upper() or "IFF"
@@ -162,13 +194,22 @@ def generar_word(datos, secrets):
             datos.get("causa_confirmada") or datos.get("causa_inicial") or "",
         ),
     ]:
-        agregar_parrafo_etiqueta(documento, etiqueta, valor)
+        agregar_parrafo_etiqueta(
+            documento,
+            etiqueta,
+            valor,
+            espacio_antes=12,
+        )
 
-    agregar_parrafo_etiqueta(documento, "CONFIGURACIÓN PRE-FALLA")
+    agregar_parrafo_etiqueta(
+        documento,
+        "CONFIGURACION PRE- FALLA",
+        espacio_antes=12,
+    )
     prefalla = tabla_con_encabezados(
         documento,
         ["INSTALACIÓN ELÉCTRICA", "P (MW)"],
-        [11.5, 4.6],
+        [4.5, 2.15],
         fuente="Courier New",
         tamano=9,
     )
@@ -185,20 +226,30 @@ def generar_word(datos, secrets):
             [grupo.get("codigo"), potencia],
             fuente="Courier New",
             tamano=9,
-            primera_centrada=True,
+            todas_centradas=True,
         )
 
     documento.add_paragraph()
-    agregar_parrafo_etiqueta(documento, "DESCRIPCION")
-    documento.add_paragraph(texto(datos.get("descripcion")))
+    agregar_parrafo_etiqueta(
+        documento,
+        "DESCRIPCION",
+        espacio_antes=5,
+    )
+    descripcion = documento.add_paragraph(style="Body Text")
+    descripcion.paragraph_format.space_before = Pt(0)
+    descripcion.paragraph_format.space_after = Pt(0)
+    descripcion.add_run(texto(datos.get("descripcion"))).font.size = Pt(11)
 
-    documento.add_paragraph()
-    agregar_parrafo_etiqueta(documento, "SEÑALIZACION DE LAS PROTECCIONES")
+    agregar_parrafo_etiqueta(
+        documento,
+        "SEÑALIZACION DE LAS PROTECCIONES",
+        espacio_antes=6,
+    )
     protecciones = tabla_con_encabezados(
         documento,
         ["INSTALACIONES", "RELE", "SEÑALIZACION", "INTERRUPTOR", "ESTADO"],
-        [3.4, 2.2, 4.1, 3.1, 3.3],
-        tamano=8,
+        [3.85, 2.44, 3.01, 2.92, 2.22],
+        tamano=9,
     )
     lista_protecciones = datos.get("protecciones") or []
     if not lista_protecciones:
@@ -213,14 +264,14 @@ def generar_word(datos, secrets):
                 fila.get("interruptor"),
                 fila.get("estado_interruptor"),
             ],
-            tamano=8,
-            primera_centrada=True,
+            tamano=9,
+            todas_centradas=True,
         )
 
-    documento.add_paragraph()
     agregar_parrafo_etiqueta(
         documento,
         "MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO",
+        espacio_antes=6,
     )
     maniobras = sorted(
         datos.get("maniobras") or [],
@@ -242,8 +293,8 @@ def generar_word(datos, secrets):
         tabla_maniobras = documento.add_table(rows=0, cols=2)
         tabla_maniobras.style = "Table Grid"
         tabla_maniobras.autofit = False
-        tabla_maniobras.columns[0].width = Cm(2.4)
-        tabla_maniobras.columns[1].width = Cm(13.7)
+        tabla_maniobras.columns[0].width = Cm(2.33)
+        tabla_maniobras.columns[1].width = Cm(12.96)
         for instante, maniobra in filas:
             agregar_fila(
                 tabla_maniobras,
@@ -251,15 +302,25 @@ def generar_word(datos, secrets):
                 tamano=10,
                 primera_centrada=True,
             )
+            estilo_celda(
+                tabla_maniobras.rows[-1].cells[0],
+                negrita=True,
+                fuente="Times New Roman",
+                tamano=12,
+                centrado=True,
+            )
     if not por_fecha:
         tabla_vacia = documento.add_table(rows=1, cols=2)
         tabla_vacia.style = "Table Grid"
         tabla_vacia.autofit = False
-        tabla_vacia.columns[0].width = Cm(2.4)
-        tabla_vacia.columns[1].width = Cm(13.7)
+        tabla_vacia.columns[0].width = Cm(2.33)
+        tabla_vacia.columns[1].width = Cm(12.96)
 
-    documento.add_paragraph()
-    agregar_parrafo_etiqueta(documento, "OBSERVACIONES")
+    agregar_parrafo_etiqueta(
+        documento,
+        "OBSERVACIONES",
+        espacio_antes=12,
+    )
     observaciones = texto(datos.get("observaciones"))
     if observaciones:
         documento.add_paragraph(observaciones)
@@ -275,7 +336,7 @@ def generar_word(datos, secrets):
             )
         ):
             raise ValueError("Faltan las credenciales de Cloudinary para incluir las fotografías.")
-        ancho = seccion.page_width - seccion.left_margin - seccion.right_margin
+        ancho = Cm(9.01)
         for foto in fotos:
             if foto.get("proveedor", "cloudinary") != "cloudinary":
                 raise ValueError("El informe contiene una evidencia de un proveedor no compatible.")
@@ -286,12 +347,15 @@ def generar_word(datos, secrets):
             if foto.get("descripcion"):
                 documento.add_paragraph(texto(foto["descripcion"]))
 
-    documento.add_paragraph()
-    agregar_parrafo_etiqueta(documento, "RECOMENDACIONES", "Ninguno.")
+    agregar_parrafo_etiqueta(
+        documento,
+        "RECOMENDACIONES",
+        "Ninguno.",
+        espacio_antes=6,
+    )
 
-    documento.add_paragraph()
     elaborado = documento.add_paragraph()
-    elaborado.paragraph_format.space_before = Pt(8)
+    elaborado.paragraph_format.space_before = Pt(6)
     elaborado.add_run("Elaborado por : ").bold = True
     elaborado.add_run(texto(datos.get("elaborado_por_nombre")))
     revisado = documento.add_paragraph()
