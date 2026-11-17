@@ -606,7 +606,6 @@ else:
             st.image(signed_url(photo, st.secrets), caption=photo.get("descripcion") or "Evidencia del evento", width=360)
         except Exception:
             st.caption("No se pudo mostrar una evidencia guardada.")
-
 from reports import generar_word
 
 st.divider()
@@ -615,3 +614,30 @@ with st.expander(
     "Generar informe Word — supervisor / coordinador",
     expanded=False,
 ):
+    sesion_supervisor = st.session_state.get(
+        "supervisor_auth"
+    )
+
+    if (
+        sesion_supervisor
+        and sesion_supervisor["vence"] <= time.time()
+    ):
+        st.session_state.pop("supervisor_auth", None)
+        st.session_state.pop("word_generado", None)
+        sesion_supervisor = None
+
+    if not sesion_supervisor:
+        with st.form(
+            "login_supervisor",
+            clear_on_submit=True,
+        ):
+            correo_supervisor = st.text_input(
+                "Correo del supervisor o coordinador"
+            )
+            clave_supervisor = st.text_input(
+                "Contraseña",
+                type="password",
+            )
+            ingresar_supervisor = st.form_submit_button(
+                "Ingresar para generar informes"
+            )
