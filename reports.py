@@ -10,6 +10,8 @@ from docx import Document
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
 from photos import signed_url, validate_image
@@ -49,8 +51,9 @@ def agregar_parrafo_etiqueta(
 ):
     parrafo = documento.add_paragraph(style="Body Text")
     parrafo.paragraph_format.space_before = Pt(espacio_antes)
-    parrafo.paragraph_format.space_after = Pt(0)
-    parrafo.paragraph_format.line_spacing = 1.0
+    parrafo.paragraph_format.space_after = Pt(4)
+    parrafo.paragraph_format.line_spacing = 1.15
+    parrafo.paragraph_format.keep_with_next = True
     parrafo.paragraph_format.tab_stops.add_tab_stop(
         Cm(5.0), WD_TAB_ALIGNMENT.LEFT
     )
@@ -78,11 +81,24 @@ def aplicar_ancho(tabla, anchos_cm):
 
 
 def estilo_celda(celda, *, negrita=False, fuente="Arial", tamano=9, centrado=False):
+    propiedades = celda._tc.get_or_add_tcPr()
+    margenes = propiedades.first_child_found_in("w:tcMar")
+    if margenes is None:
+        margenes = OxmlElement("w:tcMar")
+        propiedades.append(margenes)
+    for lado, valor in (("top", "90"), ("bottom", "90"), ("start", "90"), ("end", "90")):
+        nodo = margenes.find(qn(f"w:{lado}"))
+        if nodo is None:
+            nodo = OxmlElement(f"w:{lado}")
+            margenes.append(nodo)
+        nodo.set(qn("w:w"), valor)
+        nodo.set(qn("w:type"), "dxa")
+
     for parrafo in celda.paragraphs:
         if centrado:
             parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
         parrafo.paragraph_format.space_after = Pt(0)
-        parrafo.paragraph_format.line_spacing = 1.0
+        parrafo.paragraph_format.line_spacing = 1.15
         for run in parrafo.runs:
             run.font.name = fuente
             run.font.size = Pt(tamano)
@@ -140,7 +156,7 @@ def agregar_titulo_informe(documento, tipo, numero, fecha):
     estilo_celda(derecha, tamano=9, centrado=True)
     espacio = documento.add_paragraph()
     espacio.paragraph_format.space_after = Pt(0)
-    espacio.paragraph_format.line_spacing = 1.0
+    espacio.paragraph_format.line_spacing = 1.15
 
 
 def descargar_foto(url):
@@ -170,12 +186,12 @@ def generar_word(datos, secrets):
     normal = documento.styles["Normal"]
     normal.font.name = "Arial"
     normal.font.size = Pt(10)
-    normal.paragraph_format.line_spacing = 1.0
-    normal.paragraph_format.space_after = Pt(2)
+    normal.paragraph_format.line_spacing = 1.15
+    normal.paragraph_format.space_after = Pt(6)
     body = documento.styles["Body Text"]
     body.font.name = "Arial"
     body.font.size = Pt(11)
-    body.paragraph_format.line_spacing = 1.0
+    body.paragraph_format.line_spacing = 1.15
 
     fecha = fecha_local(datos["ocurrido_en"])
     tipo = texto(datos.get("tipo_informe")).upper() or "IFF"
@@ -237,7 +253,7 @@ def generar_word(datos, secrets):
     )
     descripcion = documento.add_paragraph(style="Body Text")
     descripcion.paragraph_format.space_before = Pt(0)
-    descripcion.paragraph_format.space_after = Pt(0)
+    descripcion.paragraph_format.space_after = Pt(8)
     descripcion.add_run(texto(datos.get("descripcion"))).font.size = Pt(11)
 
     agregar_parrafo_etiqueta(
@@ -316,6 +332,7 @@ def generar_word(datos, secrets):
         tabla_vacia.columns[0].width = Cm(2.33)
         tabla_vacia.columns[1].width = Cm(12.96)
 
+    documento.add_page_break()
     agregar_parrafo_etiqueta(
         documento,
         "OBSERVACIONES",
