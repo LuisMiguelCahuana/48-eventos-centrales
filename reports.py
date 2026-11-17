@@ -180,7 +180,9 @@ def configurar_encabezado_y_pie(seccion):
     parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
     parrafo.paragraph_format.space_after = Pt(0)
     imagen = Path(__file__).parent / "assets" / "encabezado_global_energy.png"
-    parrafo.add_run().add_picture(str(imagen), width=Cm(16.5))
+    # El modelo adjunto usa un encabezado compacto; se alinea con el ancho
+    # de la tabla de identificación del informe (8.7 + 4.04 cm).
+    parrafo.add_run().add_picture(str(imagen), width=Cm(12.74))
 
     pie = seccion.footer
     pie.distance = Cm(0.6)
@@ -208,7 +210,7 @@ def generar_word(datos, secrets):
     seccion = documento.sections[0]
     seccion.page_width = Cm(21)
     seccion.page_height = Cm(29.7)
-    seccion.top_margin = Cm(3.0)
+    seccion.top_margin = Cm(2.5)
     seccion.bottom_margin = Cm(1.5)
     seccion.left_margin = Cm(2.5)
     seccion.right_margin = Cm(2.0)
