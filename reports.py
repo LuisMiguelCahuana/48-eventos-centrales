@@ -402,7 +402,6 @@ def generar_word(datos, secrets):
     agregar_parrafo_etiqueta(
         documento,
         "11.   RECOMENDACIONES",
-        "Ninguno.",
         espacio_antes=6,
     )
 
