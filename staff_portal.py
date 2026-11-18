@@ -279,6 +279,38 @@ def render_staff_portal(url, key, secrets):
         st.warning("No hay centrales activas configuradas.")
         return
 
+    with st.expander("Configurar correlativo global de informes", expanded=False):
+        try:
+            config_numero = _rpc(url, key, token, "informe_correlativo_configuracion_v1")
+            siguiente_configurado = int(config_numero["siguiente_numero"])
+            st.caption(
+                "La numeración es compartida por todas las centrales y tipos de informe. "
+                "El mismo evento y tipo conserva su número si vuelves a generar el Word."
+            )
+            st.write(f"Próximo número disponible: **{siguiente_configurado:03d}**")
+            with st.form("configurar_correlativo_informes"):
+                st.caption("Escribe 1 para iniciar en 001, 2 para iniciar en 002, etc.")
+                nuevo_siguiente = st.number_input(
+                    "Número inicial o siguiente número",
+                    min_value=siguiente_configurado,
+                    value=siguiente_configurado,
+                    step=1,
+                    help="Puedes iniciar en 001 antes del primer informe. Por seguridad, no se permite retroceder a números ya usados.",
+                )
+                guardar_correlativo = st.form_submit_button("Guardar numeración")
+            if guardar_correlativo:
+                actualizado = _rpc(
+                    url, key, token, "informe_correlativo_configurar_v1",
+                    {"p_siguiente_numero": int(nuevo_siguiente)},
+                )
+                st.success(
+                    f"Numeración guardada. El próximo informe recibirá "
+                    f"{int(actualizado['siguiente_numero']):03d}."
+                )
+                st.rerun()
+        except Exception as exc:
+            st.error(str(exc))
+
     central = st.selectbox(
         "Central",
         centrales,
@@ -385,6 +417,11 @@ def render_staff_portal(url, key, secrets):
                 "p_evento": event["id"], "p_tipo": tipo,
                 "p_solicitud": solicitud["id"],
             })
+            correlativo = _rpc(
+                url, key, token, "informe_correlativo_asignar_v1",
+                {"p_evento": event["id"], "p_tipo": tipo},
+            )
+            snapshot["numero_informe"] = correlativo["numero_informe"]
             word = generar_word(snapshot, secrets)
             fecha = datetime.fromisoformat(snapshot["ocurrido_en"].replace("Z", "+00:00")).astimezone(ZONA)
             nombre = (
