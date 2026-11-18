@@ -320,13 +320,37 @@ def render_staff_portal(url, key, secrets):
         key="staff_event_index",
     )
     event = events[event_index]
-    with st.form("staff_edit_event"):
-        st.caption("Puedes corregir la causa, descripción, observaciones y recomendaciones del evento.")
-        cause = st.text_area("CAUSA DE LA FALLA", value=event.get("causa_inicial") or "", max_chars=10000)
-        description = st.text_area("DESCRIPCIÓN", value=event.get("descripcion") or "", max_chars=10000, height=150)
-        observations = st.text_area("OBSERVACIONES", value=event.get("observaciones") or "", max_chars=10000)
-        recommendations = st.text_area("RECOMENDACIONES", value=event.get("recomendaciones") or "", max_chars=5000)
-        save_edit = st.form_submit_button("Guardar modificaciones")
+    st.caption("Puedes corregir la causa, descripción, observaciones y recomendaciones del evento.")
+    edit_keys = {
+        "causa": f"staff_edit_cause_{event['id']}",
+        "descripcion": f"staff_edit_description_{event['id']}",
+        "observaciones": f"staff_edit_observations_{event['id']}",
+        "recomendaciones": f"staff_edit_recommendations_{event['id']}",
+    }
+    original = {
+        "causa": event.get("causa_inicial") or "",
+        "descripcion": event.get("descripcion") or "",
+        "observaciones": event.get("observaciones") or "",
+        "recomendaciones": event.get("recomendaciones") or "",
+    }
+    cause = st.text_area("CAUSA DE LA FALLA", value=original["causa"], max_chars=10000, key=edit_keys["causa"])
+    description = st.text_area("DESCRIPCIÓN", value=original["descripcion"], max_chars=10000, height=150, key=edit_keys["descripcion"])
+    observations = st.text_area("OBSERVACIONES", value=original["observaciones"], max_chars=10000, key=edit_keys["observaciones"])
+    recommendations = st.text_area("RECOMENDACIONES", value=original["recomendaciones"], max_chars=5000, key=edit_keys["recomendaciones"])
+    current = {
+        "causa": cause,
+        "descripcion": description,
+        "observaciones": observations,
+        "recomendaciones": recommendations,
+    }
+    has_changes = any(current[field] != original[field] for field in original)
+    save_edit = st.button(
+        "Guardar modificaciones",
+        disabled=not has_changes,
+        key=f"staff_edit_save_{event['id']}",
+    )
+    if st.session_state.pop("staff_edit_saved_event", None) == event["id"]:
+        st.success("Cambios guardados. El formulario sigue abierto.")
     if save_edit:
         try:
             _rpc(url, key, token, "supervisor_evento_actualizar_v1", {
@@ -336,8 +360,13 @@ def render_staff_portal(url, key, secrets):
                     "observaciones": observations.strip(), "recomendaciones": recommendations.strip(),
                 },
             })
-            st.session_state.pop("staff_events", None)
-            st.success("Cambios guardados.")
+            event.update({
+                "causa_inicial": cause.strip(),
+                "descripcion": description.strip(),
+                "observaciones": observations.strip(),
+                "recomendaciones": recommendations.strip(),
+            })
+            st.session_state.staff_edit_saved_event = event["id"]
             st.rerun()
         except Exception as exc:
             st.error(str(exc))
