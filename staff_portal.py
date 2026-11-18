@@ -39,7 +39,25 @@ def _login(url, key, email, password):
         json={"email": email.strip(), "password": password},
         timeout=(10, 30),
     )
-    response.raise_for_status()
+    if not response.ok:
+        # Mostrar solo el mensaje/código de Auth; nunca imprimir la solicitud,
+        # la contraseña ni los tokens devueltos por Supabase.
+        try:
+            detail = response.json()
+        except ValueError:
+            detail = {}
+        message = (
+            detail.get("msg")
+            or detail.get("message")
+            or detail.get("error_description")
+            or detail.get("error")
+            or "Supabase no devolvió detalles."
+        ) if isinstance(detail, dict) else "Supabase no devolvió detalles."
+        code = detail.get("code") if isinstance(detail, dict) else None
+        suffix = f" · código: {code}" if code else ""
+        raise RuntimeError(
+            f"Supabase Auth respondió HTTP {response.status_code}: {message}{suffix}"
+        )
     return response.json()
 
 
@@ -83,8 +101,10 @@ def render_staff_portal(url, key, secrets):
                         "expires_at": datetime.now().timestamp() + int(auth.get("expires_in", 3600)),
                     }
                     st.rerun()
-                except Exception:
-                    st.error("No se pudo iniciar sesión. Revisa el correo y la contraseña.")
+                except requests.RequestException as exc:
+                    st.error(f"No se pudo conectar con Supabase Auth: {exc}")
+                except Exception as exc:
+                    st.error(f"No se pudo iniciar sesión: {exc}")
         with signup_tab:
             with st.form("staff_signup", clear_on_submit=True):
                 name = st.text_input("Nombres y apellidos")
