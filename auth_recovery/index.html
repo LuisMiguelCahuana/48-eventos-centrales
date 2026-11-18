@@ -1,1 +1,66 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Recuperación de contraseña</title></head>
+<body>
+<script>
+// Lee el fragmento de recuperación que Supabase adjunta al regresar a Streamlit.
+// Nunca muestra ni guarda el access_token fuera de la sesión de la aplicación.
+let lastValue = null;
 
+function send(type, rest = {}) {
+  window.parent.postMessage({isStreamlitMessage: true, type, ...rest}, '*');
+}
+
+function publish(value) {
+  const serial = JSON.stringify(value);
+  if (serial !== lastValue) {
+    lastValue = serial;
+    send('streamlit:setComponentValue', {value, dataType: 'json'});
+  }
+}
+
+function readRecovery() {
+  try {
+    const parentUrl = new URL(window.parent.location.href);
+    const fragment = new URLSearchParams(parentUrl.hash.replace(/^#/, ''));
+    const query = parentUrl.searchParams;
+    const accessToken = fragment.get('access_token');
+    const type = fragment.get('type') || query.get('type') || '';
+    const error = fragment.get('error') || query.get('error') || '';
+    const errorDescription = fragment.get('error_description') || query.get('error_description') || '';
+
+    if (accessToken || error) {
+      publish({
+        type,
+        access_token: accessToken || '',
+        error,
+        error_description: errorDescription
+      });
+      // Quita credenciales de la barra del navegador después de leerlas.
+      window.parent.history.replaceState(
+        {}, document.title, parentUrl.pathname + parentUrl.search
+      );
+    } else {
+      publish({type: '', access_token: '', error: '', error_description: ''});
+    }
+  } catch (_) {
+    publish({
+      type: 'browser_error',
+      access_token: '',
+      error: 'No se pudo leer el enlace de recuperación. Abre el enlace en el mismo navegador donde usarás la aplicación.'
+    });
+  }
+}
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window.parent || event.data?.type !== 'streamlit:render') return;
+  readRecovery();
+  send('streamlit:setFrameHeight', {height: 0});
+});
+
+send('streamlit:componentReady', {apiVersion: 1});
+send('streamlit:setFrameHeight', {height: 0});
+readRecovery();
+</script>
+</body>
+</html>
