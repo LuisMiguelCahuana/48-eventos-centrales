@@ -1,15 +1,18 @@
 """Portal autenticado para supervisión y coordinación."""
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 import requests
+import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
 from reports import generar_word
+from photos import signed_url
 
 ZONA = ZoneInfo("America/Lima")
 auth_recovery_component = components.declare_component(
@@ -351,57 +354,290 @@ def render_staff_portal(url, key, secrets):
         ),
         key="staff_event_index",
     )
-    event = events[event_index]
-    st.caption("Puedes corregir la causa, descripción, observaciones y recomendaciones del evento.")
-    edit_keys = {
-        "causa": f"staff_edit_cause_{event['id']}",
-        "descripcion": f"staff_edit_description_{event['id']}",
-        "observaciones": f"staff_edit_observations_{event['id']}",
-        "recomendaciones": f"staff_edit_recommendations_{event['id']}",
-    }
+    event_summary = events[event_index]
+    event_id = event_summary["id"]
+    cached_event = st.session_state.get("staff_full_event")
+    if not isinstance(cached_event, dict) or cached_event.get("id") != event_id:
+        try:
+            cached_event = _rpc(
+                url, key, token, "supervisor_evento_obtener_completo_v1",
+                {"p_evento": event_id},
+            )
+            st.session_state.staff_full_event = cached_event
+        except Exception as exc:
+            st.error(f"No se pudo cargar el evento completo: {exc}")
+            return
+    event = st.session_state.staff_full_event
+    if st.button("Recargar evento desde la base de datos", key=f"staff_reload_{event_id}"):
+        try:
+            st.session_state.staff_full_event = _rpc(
+                url, key, token, "supervisor_evento_obtener_completo_v1",
+                {"p_evento": event_id},
+            )
+            st.rerun()
+        except Exception as exc:
+            st.error(str(exc))
+
+    if event.get("estado") == "anulado":
+        st.warning("Este evento está anulado y no se puede modificar.")
+    st.caption(
+        f"Evento completo · {event.get('instalacion') or event.get('central') or central['nombre']} · "
+        f"revisión {event.get('revision', 1)} · tipo: {event.get('tipo') or '—'}"
+    )
+
+    def _local_dt(value):
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(ZONA)
+
+    def _clean(value):
+        if value is None or pd.isna(value):
+            return ""
+        return str(value).strip()
+
+    occurrence = _local_dt(event["ocurrido_en"])
+    prefalla_rows = []
+    for row in event.get("prefalla") or []:
+        raw_state = str(row.get("estado_previo") or "").upper()
+        if raw_state == "PARALIZADO":
+            state = "Paralizado"
+        elif raw_state == "CON_POTENCIA" or row.get("potencia_previa_mw") is not None:
+            state = "Con potencia"
+        elif raw_state == "SIN_COMPLETAR":
+            state = "Sin completar"
+        else:
+            state = "Paralizado"
+        power = row.get("potencia_previa_mw")
+        prefalla_rows.append({
+            "equipo_id": row["equipo_id"], "Grupo": row.get("codigo", ""),
+            "Estado": state,
+            "Potencia MW": format(Decimal(str(power)).normalize(), "f") if power is not None else "",
+        })
+    prefalla_df = pd.DataFrame(prefalla_rows, columns=["equipo_id", "Grupo", "Estado", "Potencia MW"])
+    for col in prefalla_df.columns:
+        prefalla_df[col] = prefalla_df[col].astype("string")
+
+    protection_rows = [{
+        "Relé": row.get("rele") or "", "Señalización": row.get("senalizacion") or "",
+        "Interruptor": row.get("interruptor") or "",
+        "Estado": row.get("estado_interruptor") or "",
+    } for row in (event.get("protecciones") or [])]
+    if not protection_rows:
+        protection_rows = [{"Relé": "", "Señalización": "", "Interruptor": "", "Estado": ""}]
+    protection_df = pd.DataFrame(protection_rows).astype("string")
+
+    maneuver_rows = []
+    for row in event.get("maniobras") or []:
+        maneuver_rows.append({
+            "id": row.get("id") or "",
+            "Hora": _local_dt(row["ocurrido_en"]).strftime("%H:%M"),
+            "Maniobra": row.get("accion") or "",
+            "Potencia MW": format(Decimal(str(row["potencia_mw"])).normalize(), "f")
+            if row.get("potencia_mw") is not None else "",
+        })
+    if not maneuver_rows:
+        maneuver_rows = [{"id": "", "Hora": "", "Maniobra": "", "Potencia MW": ""}]
+    maneuver_df = pd.DataFrame(maneuver_rows).astype("string")
+
     original = {
+        "fecha": occurrence.date().isoformat(),
+        "hora": occurrence.strftime("%H:%M"),
         "causa": event.get("causa_inicial") or "",
         "descripcion": event.get("descripcion") or "",
         "observaciones": event.get("observaciones") or "",
         "recomendaciones": event.get("recomendaciones") or "",
+        "prefalla": prefalla_rows,
+        "protecciones": [{
+            "rele": row.get("Relé") or "",
+            "senalizacion": row.get("Señalización") or "",
+            "interruptor": row.get("Interruptor") or "",
+            "estado": row.get("Estado") or "",
+        } for row in protection_rows],
+        "maniobras": [{
+            "id": row.get("id") or "", "Hora": row.get("Hora") or "",
+            "Maniobra": row.get("Maniobra") or "", "Potencia MW": row.get("Potencia MW") or "",
+        } for row in maneuver_rows],
     }
-    cause = st.text_area("CAUSA DE LA FALLA", value=original["causa"], max_chars=10000, key=edit_keys["causa"])
-    description = st.text_area("DESCRIPCIÓN", value=original["descripcion"], max_chars=10000, height=150, key=edit_keys["descripcion"])
-    observations = st.text_area("OBSERVACIONES", value=original["observaciones"], max_chars=10000, key=edit_keys["observaciones"])
-    recommendations = st.text_area("RECOMENDACIONES", value=original["recomendaciones"], max_chars=5000, key=edit_keys["recomendaciones"])
-    current = {
-        "causa": cause,
-        "descripcion": description,
-        "observaciones": observations,
-        "recomendaciones": recommendations,
-    }
-    has_changes = any(current[field] != original[field] for field in original)
-    save_edit = st.button(
-        "Guardar modificaciones",
-        disabled=not has_changes,
-        key=f"staff_edit_save_{event['id']}",
-    )
-    if st.session_state.pop("staff_edit_saved_event", None) == event["id"]:
-        st.success("Cambios guardados. El formulario sigue abierto.")
-    if save_edit:
+
+    with st.form(f"staff_full_edit_{event_id}_{event.get('revision', 1)}"):
+        st.subheader("Datos del evento")
+        col_fecha, col_hora = st.columns(2)
+        fecha = col_fecha.date_input("Fecha del hecho", value=occurrence.date())
+        hora_inicio = col_hora.time_input("Hora del hecho — Perú", value=occurrence.time().replace(tzinfo=None), step=60)
+
+        st.subheader("CONFIGURACIÓN PRE-FALLA")
+        st.caption("Corrige el estado y la potencia de los grupos registrados en el evento.")
+        prefalla_editada = st.data_editor(
+            prefalla_df, key=f"staff_prefalla_{event_id}_{event.get('revision', 1)}",
+            num_rows="fixed", hide_index=True, width="stretch",
+            column_config={
+                "equipo_id": None,
+                "Grupo": st.column_config.TextColumn(disabled=True),
+                "Estado": st.column_config.SelectboxColumn(
+                    options=["Paralizado", "Con potencia", "Sin completar"], required=True,
+                ),
+                "Potencia MW": st.column_config.TextColumn(
+                    help="Escribe el decimal sin ceros innecesarios, por ejemplo 0.5."
+                ),
+            },
+        )
+        causa = st.text_area("CAUSA DE LA FALLA", value=original["causa"], max_chars=10000)
+        descripcion = st.text_area("DESCRIPCIÓN", value=original["descripcion"], max_chars=10000, height=150)
+
+        st.subheader("SEÑALIZACIÓN DE LAS PROTECCIONES")
+        st.caption("Relé, señalización e interruptor pueden quedar vacíos. Si llenas una fila, selecciona Abierto o Cerrado.")
+        protecciones_editadas = st.data_editor(
+            protection_df, key=f"staff_protecciones_{event_id}_{event.get('revision', 1)}",
+            num_rows="dynamic", hide_index=True, width="stretch",
+            column_config={"Estado": st.column_config.SelectboxColumn(options=["Abierto", "Cerrado"])},
+        )
+
+        st.subheader("MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO")
+        st.caption("Una fila por maniobra. Si la hora retrocede, se entiende que continúa al día siguiente.")
+        maniobras_editadas = st.data_editor(
+            maneuver_df, key=f"staff_maniobras_{event_id}_{event.get('revision', 1)}",
+            num_rows="dynamic", hide_index=True, width="stretch",
+            column_config={
+                "id": None,
+                "Hora": st.column_config.TextColumn(help="Formato HH:MM, por ejemplo 08:45."),
+                "Maniobra": st.column_config.TextColumn(width="large"),
+                "Potencia MW": st.column_config.TextColumn(help="Opcional."),
+            },
+        )
+        observaciones = st.text_area("OBSERVACIONES", value=original["observaciones"], max_chars=10000)
+        recomendaciones = st.text_area("RECOMENDACIONES", value=original["recomendaciones"], max_chars=5000)
+        guardar_evento = st.form_submit_button(
+            "Guardar modificaciones", type="primary", disabled=event.get("estado") == "anulado"
+        )
+
+    if guardar_evento:
         try:
-            _rpc(url, key, token, "supervisor_evento_actualizar_v1", {
-                "p_evento": event["id"],
-                "p_datos": {
-                    "causa": cause.strip(), "descripcion": description.strip(),
-                    "observaciones": observations.strip(), "recomendaciones": recommendations.strip(),
-                },
-            })
-            event.update({
-                "causa_inicial": cause.strip(),
-                "descripcion": description.strip(),
-                "observaciones": observations.strip(),
-                "recomendaciones": recommendations.strip(),
-            })
-            st.session_state.staff_edit_saved_event = event["id"]
-            st.rerun()
+            if not descripcion.strip():
+                raise ValueError("Completa la descripción del evento.")
+            event_datetime = datetime.combine(fecha, hora_inicio, tzinfo=ZONA)
+            if event_datetime.timestamp() > datetime.now(ZONA).timestamp() + 300:
+                raise ValueError("La fecha y hora del evento no pueden quedar en el futuro.")
+
+            state_map = {"Paralizado": "PARALIZADO", "Con potencia": "CON_POTENCIA", "Sin completar": "SIN_COMPLETAR"}
+            prefalla_payload = []
+            for row in prefalla_editada.to_dict("records"):
+                state = _clean(row.get("Estado"))
+                power_text = _clean(row.get("Potencia MW"))
+                power = None
+                if state not in state_map:
+                    raise ValueError(f"Selecciona un estado para {row.get('Grupo')}.")
+                if state == "Con potencia":
+                    try:
+                        power_decimal = Decimal(power_text)
+                    except (InvalidOperation, TypeError):
+                        raise ValueError(f"Ingresa una potencia decimal válida para {row.get('Grupo')}.") from None
+                    if not power_decimal.is_finite() or power_decimal < 0 or power_decimal.as_tuple().exponent < -6:
+                        raise ValueError(f"La potencia de {row.get('Grupo')} debe ser un decimal positivo de hasta seis cifras.")
+                    power = format(power_decimal.normalize(), "f")
+                elif power_text:
+                    raise ValueError(f"Borra la potencia de {row.get('Grupo')} porque su estado es {state}.")
+                prefalla_payload.append({"equipo_id": row["equipo_id"], "estado": state_map[state], "potencia_mw": power})
+
+            protection_payload = []
+            for row in protecciones_editadas.to_dict("records"):
+                item = {
+                    "rele": _clean(row.get("Relé")),
+                    "senalizacion": _clean(row.get("Señalización")),
+                    "interruptor": _clean(row.get("Interruptor")),
+                    "estado": _clean(row.get("Estado")),
+                }
+                if not any(item.values()):
+                    continue
+                if item["estado"] not in ("Abierto", "Cerrado"):
+                    raise ValueError("Selecciona Abierto o Cerrado en cada fila de protecciones completada.")
+                protection_payload.append(item)
+
+            maneuver_payload = []
+            current_day = fecha
+            previous_time = hora_inicio
+            for row in maniobras_editadas.to_dict("records"):
+                action, clock, power_text = _clean(row.get("Maniobra")), _clean(row.get("Hora")), _clean(row.get("Potencia MW"))
+                if not action and not clock and not power_text:
+                    continue
+                if not action or not clock:
+                    raise ValueError("Completa la hora y descripción de cada maniobra.")
+                try:
+                    clock_value = datetime.strptime(clock, "%H:%M").time()
+                except ValueError:
+                    raise ValueError("La hora de cada maniobra debe tener formato HH:MM, por ejemplo 08:45.") from None
+                if clock_value < previous_time:
+                    current_day += timedelta(days=1)
+                when = datetime.combine(current_day, clock_value, tzinfo=ZONA)
+                if when.timestamp() > datetime.now(ZONA).timestamp() + 300:
+                    raise ValueError("Revisa el orden de las horas: una maniobra quedó en el futuro.")
+                power = None
+                if power_text:
+                    try:
+                        value = Decimal(power_text)
+                    except InvalidOperation:
+                        raise ValueError("La potencia de una maniobra no es válida.") from None
+                    if not value.is_finite() or value < 0 or value.as_tuple().exponent < -6:
+                        raise ValueError("La potencia de una maniobra debe ser positiva y tener hasta seis decimales.")
+                    power = format(value.normalize(), "f")
+                maneuver_payload.append({
+                    "id": _clean(row.get("id")) or str(uuid4()),
+                    "hora": clock, "ocurrido_en": when.isoformat(), "accion": action, "potencia_mw": power,
+                })
+                previous_time = clock_value
+
+            protection_normalized = [
+                {"rele": x["rele"], "senalizacion": x["senalizacion"], "interruptor": x["interruptor"], "estado": x["estado"]}
+                for x in protection_payload
+            ]
+            maneuver_normalized = [
+                {"id": x["id"], "Hora": x["hora"], "Maniobra": x["accion"], "Potencia MW": x["potencia_mw"] or ""}
+                for x in maneuver_payload
+            ]
+            prefalla_normalized = [
+                {"equipo_id": x["equipo_id"], "Grupo": row.get("Grupo", ""),
+                 "Estado": next(label for label, value in state_map.items() if value == x["estado"]),
+                 "Potencia MW": x["potencia_mw"] or ""}
+                for x, row in zip(prefalla_payload, prefalla_editada.to_dict("records"))
+            ]
+            current = {
+                "fecha": fecha.isoformat(), "hora": hora_inicio.strftime("%H:%M"),
+                "causa": causa.strip(), "descripcion": descripcion.strip(),
+                "observaciones": observaciones.strip(), "recomendaciones": recomendaciones.strip(),
+                "prefalla": prefalla_normalized, "protecciones": protection_normalized,
+                "maniobras": maneuver_normalized,
+            }
+            if current == original:
+                st.info("No detecté cambios para guardar.")
+            else:
+                updated = _rpc(url, key, token, "supervisor_evento_actualizar_completo_v1", {
+                    "p_evento": event_id,
+                    "p_datos": {
+                        "revision": event.get("revision", 1),
+                        "ocurrido_en": event_datetime.isoformat(),
+                        "causa": causa.strip(), "descripcion": descripcion.strip(),
+                        "observaciones": observaciones.strip(), "recomendaciones": recomendaciones.strip(),
+                        "prefalla": prefalla_payload, "protecciones": protection_payload,
+                        "maniobras": maneuver_payload,
+                    },
+                })
+                st.session_state.staff_full_event = updated
+                st.session_state.staff_edit_saved_event = event_id
+                st.rerun()
         except Exception as exc:
             st.error(str(exc))
+
+    if st.session_state.pop("staff_edit_saved_event", None) == event_id:
+        st.success("Evento completo actualizado. El formulario sigue abierto.")
+
+    fotos = event.get("fotos") or []
+    if fotos:
+        with st.expander(f"Fotografías y evidencias ({len(fotos)})", expanded=False):
+            for foto in fotos:
+                try:
+                    url_foto = signed_url(foto, secrets)
+                    st.image(url_foto, caption=foto.get("descripcion") or "Evidencia", width=420)
+                except Exception:
+                    st.caption("No se pudo mostrar una fotografía guardada.")
+    else:
+        st.caption("Este evento no tiene fotografías adjuntas.")
 
     st.divider()
     st.subheader("Generar informe Word")
