@@ -1,14 +1,20 @@
 """Portal autenticado para supervisión y coordinación."""
 from datetime import datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
+from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 from reports import generar_word
 
 ZONA = ZoneInfo("America/Lima")
+auth_recovery_component = components.declare_component(
+    "eventos_auth_recovery", path=str(Path(__file__).parent / "auth_recovery")
+)
 
 
 def _rpc(url, key, access_token, nombre, payload=None):
@@ -79,8 +85,105 @@ def _signup(url, key, name, email, password, requested_role):
     return response.json()
 
 
+def _request_password_recovery(url, key, email, redirect_to):
+    response = requests.post(
+        f"{url}/auth/v1/recover",
+        params={"redirect_to": redirect_to},
+        headers={"apikey": key, "Content-Type": "application/json"},
+        json={"email": email.strip()},
+        timeout=(10, 30),
+    )
+    if not response.ok:
+        try:
+            detail = response.json()
+        except ValueError:
+            detail = {}
+        message = detail.get("msg") or detail.get("message") or "Supabase no pudo enviar la solicitud."
+        raise RuntimeError(f"Supabase Auth respondió HTTP {response.status_code}: {message}")
+
+
+def _update_recovered_password(url, key, access_token, password):
+    response = requests.put(
+        f"{url}/auth/v1/user",
+        headers={
+            "apikey": key,
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        json={"password": password},
+        timeout=(10, 30),
+    )
+    if not response.ok:
+        try:
+            detail = response.json()
+        except ValueError:
+            detail = {}
+        message = detail.get("msg") or detail.get("message") or "Supabase no pudo actualizar la contraseña."
+        raise RuntimeError(f"Supabase Auth respondió HTTP {response.status_code}: {message}")
+
+
+def _app_redirect_url(secrets):
+    # En Streamlit Cloud st.context.url devuelve la URL donde está abierta la app.
+    # STREAMLIT_APP_URL queda como alternativa si el contexto no está disponible.
+    current_url = ""
+    try:
+        current_url = str(st.context.url or "")
+    except Exception:
+        current_url = ""
+    if not current_url:
+        current_url = str(secrets.get("STREAMLIT_APP_URL", "")).strip()
+    parts = urlsplit(current_url)
+    if parts.scheme not in ("https", "http") or not parts.netloc:
+        return ""
+    return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", "recovery=1", ""))
+
+
 def render_staff_portal(url, key, secrets):
     st.header("Supervisor / Coordinador")
+
+    # Supabase devuelve el token de recuperación en el fragmento (#) de la URL.
+    # El componente del navegador lo entrega a esta sesión y limpia el fragmento.
+    recovery = auth_recovery_component(key="auth_recovery_fragment", default=None)
+    if isinstance(recovery, dict):
+        if recovery.get("type") == "recovery" and recovery.get("access_token"):
+            st.session_state.password_recovery_token = recovery["access_token"]
+        elif recovery.get("error"):
+            st.session_state.password_recovery_error = recovery.get("error_description") or recovery.get("error")
+
+    if st.session_state.get("password_reset_done"):
+        st.success("Contraseña actualizada. Ya puedes iniciar sesión con la nueva contraseña.")
+        if st.button("Volver al inicio de sesión", key="reset_done_back"):
+            st.session_state.pop("password_reset_done", None)
+            st.rerun()
+        return
+
+    recovery_token = st.session_state.get("password_recovery_token")
+    if recovery_token:
+        st.info("Enlace de recuperación validado. Define una contraseña nueva.")
+        with st.form("set_recovered_password", clear_on_submit=True):
+            new_password = st.text_input("Nueva contraseña", type="password", help="Usa al menos 8 caracteres.")
+            repeat_password = st.text_input("Repite la nueva contraseña", type="password")
+            save_password = st.form_submit_button("Guardar nueva contraseña", type="primary")
+        if save_password:
+            if len(new_password) < 8:
+                st.error("La contraseña debe tener al menos 8 caracteres.")
+            elif new_password != repeat_password:
+                st.error("Las contraseñas no coinciden.")
+            else:
+                try:
+                    _update_recovered_password(url, key, recovery_token, new_password)
+                    st.session_state.pop("password_recovery_token", None)
+                    st.session_state.pop("password_recovery_error", None)
+                    st.session_state.password_reset_done = True
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+                    st.caption("Si el enlace venció o ya se usó, solicita otro desde esta pantalla.")
+        return
+
+    if st.session_state.get("password_recovery_error"):
+        st.error("El enlace no es válido o ya venció. Solicita uno nuevo. Detalle: " + str(st.session_state.pop("password_recovery_error")))
+
     session = st.session_state.get("staff_session")
     if session and session["expires_at"] <= datetime.now().timestamp():
         st.session_state.pop("staff_session", None)
@@ -105,6 +208,25 @@ def render_staff_portal(url, key, secrets):
                     st.error(f"No se pudo conectar con Supabase Auth: {exc}")
                 except Exception as exc:
                     st.error(f"No se pudo iniciar sesión: {exc}")
+            with st.expander("¿Olvidaste tu contraseña?"):
+                with st.form("staff_password_recovery", clear_on_submit=True):
+                    recovery_email = st.text_input("Correo de la cuenta")
+                    request_recovery = st.form_submit_button("Enviar enlace de recuperación")
+                if request_recovery:
+                    if not recovery_email.strip():
+                        st.error("Escribe el correo de la cuenta.")
+                    else:
+                        redirect_to = _app_redirect_url(secrets)
+                        if not redirect_to:
+                            st.error("No pude determinar la URL pública de Streamlit. Añade STREAMLIT_APP_URL a Secrets con la URL de tu aplicación.")
+                        else:
+                            try:
+                                _request_password_recovery(url, key, recovery_email, redirect_to)
+                                st.success("Si el correo corresponde a una cuenta, Supabase enviará el enlace. Revisa también spam.")
+                            except requests.RequestException:
+                                st.error("No se pudo conectar con Supabase para solicitar la recuperación.")
+                            except Exception as exc:
+                                st.error(str(exc))
         with signup_tab:
             with st.form("staff_signup", clear_on_submit=True):
                 name = st.text_input("Nombres y apellidos")

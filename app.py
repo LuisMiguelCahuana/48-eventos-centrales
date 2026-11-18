@@ -66,6 +66,7 @@ def rpc(name, payload):
 modo = st.radio(
     "Selecciona tu modo de ingreso",
     ["Trabajador", "Supervisor / Coordinador"],
+    index=1 if st.query_params.get("recovery") == "1" else 0,
     horizontal=True,
     key="modo_aplicacion",
 )
