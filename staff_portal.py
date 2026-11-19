@@ -75,16 +75,35 @@ def _signup(url, key, name, email, password, requested_role):
         f"{url}/auth/v1/signup",
         headers={"apikey": key, "Content-Type": "application/json"},
         json={
-            "email": email.strip(),
+            "email": email.strip().lower(),
             "password": password,
             "data": {
                 "full_name": name.strip(),
+                # Este rol NO concede permisos por sí solo.
+                # El trigger de Supabase lo contrasta con la invitación
+                # registrada en operaciones.invitaciones_personal.
                 "requested_role": requested_role,
             },
         },
         timeout=(10, 30),
     )
-    response.raise_for_status()
+    if not response.ok:
+        try:
+            detail = response.json()
+        except ValueError:
+            detail = {}
+        message = (
+            detail.get("msg")
+            or detail.get("message")
+            or detail.get("error_description")
+            or detail.get("error")
+            or "Supabase no devolvió detalles."
+        ) if isinstance(detail, dict) else "Supabase no devolvió detalles."
+        code = detail.get("code") if isinstance(detail, dict) else None
+        suffix = f" · código: {code}" if code else ""
+        raise RuntimeError(
+            f"No se pudo crear la cuenta (HTTP {response.status_code}): {message}{suffix}"
+        )
     return response.json()
 
 
@@ -231,6 +250,11 @@ def render_staff_portal(url, key, secrets):
                             except Exception as exc:
                                 st.error(str(exc))
         with signup_tab:
+            st.info(
+                "El registro está reservado para correos previamente autorizados por el administrador. "
+                "Selecciona el rol que fue asignado a tu correo en la invitación. "
+                "La selección por sí sola no concede permisos."
+            )
             with st.form("staff_signup", clear_on_submit=True):
                 name = st.text_input("Nombres y apellidos")
                 email_new = st.text_input("Correo electrónico")
@@ -256,9 +280,20 @@ def render_staff_portal(url, key, secrets):
                                 "expires_at": datetime.now().timestamp() + int(auth.get("expires_in", 3600)),
                             }
                             st.rerun()
-                        st.success("Cuenta creada. Confirma tu correo si Supabase lo solicita. El administrador debe aprobar el rol solicitado y habilitar el acceso a las centrales.")
-                    except Exception:
-                        st.error("No se pudo crear la cuenta. Verifica el correo o si ya está registrado.")
+                        else:
+                            st.success(
+                                "Cuenta creada y solicitud validada por la invitación. "
+                                "Si Supabase tiene activada la confirmación de correo, "
+                                "revisa tu bandeja de entrada y confirma la dirección. "
+                                "Después podrás iniciar sesión; no necesitas una aprobación manual adicional."
+                            )
+                    except Exception as exc:
+                        st.error(str(exc))
+                        st.caption(
+                            "Si el mensaje indica que no existe una invitación válida, "
+                            "verifica que el correo coincida exactamente con el autorizado "
+                            "y que la invitación no haya sido utilizada ni revocada."
+                        )
         return
 
     token = session["access_token"]
