@@ -41,34 +41,65 @@ def _rpc(url, key, access_token, nombre, payload=None):
 
 
 def _login(url, key, email, password):
+    """
+    Inicia sesión con Supabase Auth usando correo y contraseña.
+    Normaliza el correo y evita exponer contraseñas o tokens en los errores.
+    """
+    base_url = str(url).strip().rstrip("/")
+    normalized_email = str(email or "").strip().lower()
+
+    if not normalized_email:
+        raise ValueError("Escribe el correo electrónico.")
+    if not password:
+        raise ValueError("Escribe la contraseña.")
+
     response = requests.post(
-        f"{url}/auth/v1/token",
+        f"{base_url}/auth/v1/token",
         params={"grant_type": "password"},
-        headers={"apikey": key, "Content-Type": "application/json"},
-        json={"email": email.strip(), "password": password},
+        headers={
+            "apikey": str(key).strip(),
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        json={
+            "email": normalized_email,
+            "password": password,
+        },
         timeout=(10, 30),
     )
+
+    try:
+        detail = response.json()
+    except ValueError:
+        detail = {}
+
     if not response.ok:
-        # Mostrar solo el mensaje/código de Auth; nunca imprimir la solicitud,
-        # la contraseña ni los tokens devueltos por Supabase.
-        try:
-            detail = response.json()
-        except ValueError:
-            detail = {}
-        message = (
-            detail.get("msg")
-            or detail.get("message")
-            or detail.get("error_description")
-            or detail.get("error")
-            or "Supabase no devolvió detalles."
-        ) if isinstance(detail, dict) else "Supabase no devolvió detalles."
-        code = detail.get("code") if isinstance(detail, dict) else None
+        if isinstance(detail, dict):
+            message = (
+                detail.get("msg")
+                or detail.get("message")
+                or detail.get("error_description")
+                or detail.get("error")
+                or "Supabase no devolvió detalles."
+            )
+            code = detail.get("code")
+        else:
+            message = "Supabase no devolvió detalles."
+            code = None
+
         suffix = f" · código: {code}" if code else ""
         raise RuntimeError(
-            f"Supabase Auth respondió HTTP {response.status_code}: {message}{suffix}"
+            f"Supabase Auth respondió HTTP {response.status_code}: "
+            f"{message}{suffix}"
         )
-    return response.json()
 
+    if not isinstance(detail, dict) or not detail.get("access_token"):
+        raise RuntimeError(
+            "Supabase respondió sin entregar un token de acceso. "
+            "Verifica la configuración de autenticación del proyecto."
+        )
+
+    return detail
 
 def _signup(url, key, name, email, password, requested_role):
     response = requests.post(
