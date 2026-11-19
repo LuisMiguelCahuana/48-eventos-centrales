@@ -20,24 +20,45 @@ auth_recovery_component = components.declare_component(
 )
 
 
+
 def _rpc(url, key, access_token, nombre, payload=None):
     respuesta = requests.post(
-        f"{url}/rest/v1/rpc/{nombre}",
+        f"{url.rstrip('/')}/rest/v1/rpc/{nombre}",
         headers={
             "apikey": key,
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
+            "Accept": "application/json",
         },
         json=payload or {},
-        timeout=(10, 30),
+        timeout=(15, 60),
     )
+
+    try:
+        resultado = respuesta.json()
+    except ValueError:
+        resultado = respuesta.text
+
     if not respuesta.ok:
-        try:
-            detalle = respuesta.json().get("message", "")
-        except Exception:
-            detalle = ""
-        raise RuntimeError(detalle or f"Error de Supabase ({respuesta.status_code}).")
-    return respuesta.json()
+        if isinstance(resultado, dict):
+            mensaje = resultado.get("message", "Error RPC")
+            codigo = resultado.get("code", "")
+            detalle = resultado.get("details", "")
+            pista = resultado.get("hint", "")
+
+            raise RuntimeError(
+                f"RPC {nombre} falló "
+                f"(HTTP {respuesta.status_code}, código {codigo}): "
+                f"{mensaje}. Detalle: {detalle}. Pista: {pista}"
+            )
+
+        raise RuntimeError(
+            f"RPC {nombre} falló (HTTP {respuesta.status_code}): "
+            f"{resultado}"
+        )
+
+    return resultado
+
 
 
 def _login(url, key, email, password):
@@ -708,32 +729,76 @@ def render_staff_portal(url, key, secrets):
     st.divider()
     st.subheader("Generar informe Word")
     tipo = st.selectbox("Tipo de informe", ["IPF", "IFF"], key="staff_tipo_informe")
+    
     if st.button("Generar informe Word", type="primary", key="staff_generar_word"):
+        etapa = "Inicialización"
+    
         try:
             identidad = (event["id"], tipo)
             solicitud = st.session_state.get("staff_report_request")
+    
             if not solicitud or solicitud.get("identity") != identidad:
-                solicitud = {"identity": identidad, "id": str(uuid4())}
+                solicitud = {
+                    "identity": identidad,
+                    "id": str(uuid4())
+                }
                 st.session_state.staff_report_request = solicitud
-            snapshot = _rpc(url, key, token, "informe_preparar_v6", {
-                "p_evento": event["id"], "p_tipo": tipo,
-                "p_solicitud": solicitud["id"],
-            })
-            correlativo = _rpc(
-                url, key, token, "informe_correlativo_asignar_v1",
-                {"p_evento": event["id"], "p_tipo": tipo},
+    
+            # PASO 1: Preparar información
+            etapa = "informe_preparar_v6"
+    
+            snapshot = _rpc(
+                url, key, token,
+                "informe_preparar_v6",
+                {
+                    "p_evento": event["id"],
+                    "p_tipo": tipo,
+                    "p_solicitud": solicitud["id"],
+                }
             )
+    
+            # PASO 2: Asignar correlativo
+            etapa = "informe_correlativo_asignar_v1"
+    
+            correlativo = _rpc(
+                url, key, token,
+                "informe_correlativo_asignar_v1",
+                {
+                    "p_evento": event["id"],
+                    "p_tipo": tipo,
+                }
+            )
+    
             snapshot["numero_informe"] = correlativo["numero_informe"]
+    
+            # PASO 3: Generar Word
+            etapa = "generar_word"
+    
             word = generar_word(snapshot, secrets)
-            fecha = datetime.fromisoformat(snapshot["ocurrido_en"].replace("Z", "+00:00")).astimezone(ZONA)
+    
+            fecha = datetime.fromisoformat(
+                snapshot["ocurrido_en"].replace("Z", "+00:00")
+            ).astimezone(ZONA)
+    
             nombre = (
                 f"{tipo} N° {snapshot['numero_informe']} Evento CH "
                 f"{snapshot['central']} {fecha:%d-%m-%Y}.docx"
             )
-            st.session_state.staff_word = {"event_id": event["id"], "name": nombre, "bytes": word}
-            st.success("Informe Word generado.")
+    
+            st.session_state.staff_word = {
+                "event_id": event["id"],
+                "name": nombre,
+                "bytes": word
+            }
+    
+            st.success("Informe Word generado correctamente.")
+    
         except Exception as exc:
-            st.error(str(exc) or "No se pudo generar el informe. Revisa los permisos del usuario.")
+            st.error(
+                f"Error en la etapa: {etapa}\n\n"
+                f"Detalle técnico: {type(exc).__name__}: {exc}"
+            )
+
 
     generated = st.session_state.get("staff_word")
     if generated and generated.get("event_id") == event["id"]:
