@@ -14,6 +14,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
+from PIL import Image, ImageOps
 
 from photos import signed_url, validate_image
 
@@ -163,17 +164,52 @@ def agregar_titulo_informe(documento, tipo, numero, fecha):
     espacio.paragraph_format.line_spacing = 1.15
 
 
+
 def descargar_foto(url):
-    with requests.get(url, stream=True, timeout=(10, 30)) as respuesta:
+    with requests.get(url, stream=True, timeout=(15, 60)) as respuesta:
         respuesta.raise_for_status()
+
         contenido = bytearray()
+
         for bloque in respuesta.iter_content(chunk_size=65536):
-            if not bloque:
-                continue
-            contenido.extend(bloque)
+            if bloque:
+                contenido.extend(bloque)
+
             if len(contenido) > MAX_FOTO_BYTES:
-                raise ValueError("Una fotografía supera el límite de 10 MB.")
-    return validate_image(bytes(contenido))
+                raise ValueError(
+                    "Una fotografía supera el límite de 10 MB."
+                )
+
+    if not contenido:
+        raise ValueError("Cloudinary devolvió una fotografía vacía.")
+
+    try:
+        with Image.open(BytesIO(bytes(contenido))) as imagen:
+            # Decodificar completamente la imagen.
+            imagen.load()
+
+            # Corregir orientación de la fotografía.
+            imagen = ImageOps.exif_transpose(imagen)
+
+            # Normalizar a RGB.
+            imagen = imagen.convert("RGB")
+
+            # Crear una imagen PNG nueva.
+            salida = BytesIO()
+            imagen.save(
+                salida,
+                format="PNG",
+                optimize=True
+            )
+
+            salida.seek(0)
+            return salida.getvalue()
+
+    except Exception as exc:
+        raise ValueError(
+            f"Error al procesar fotografía de Cloudinary: {exc}"
+        ) from exc
+
 
 
 def configurar_encabezado_y_pie(seccion):
