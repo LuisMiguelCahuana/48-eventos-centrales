@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
+import re
 from zoneinfo import ZoneInfo
 
 import requests
@@ -21,6 +22,7 @@ from photos import signed_url, validate_image
 
 ZONA_PERU = ZoneInfo("America/Lima")
 MAX_FOTO_BYTES = 10 * 1024 * 1024
+ANCHO_TABLAS_CM = 15.5  # Todas las tablas del cuerpo alineadas con DESCRIPCIÓN
 
 
 def texto(valor):
@@ -76,6 +78,10 @@ def agregar_parrafo_etiqueta(
 
 def aplicar_ancho(tabla, anchos_cm):
     tabla.autofit = False
+    # Mismo eje izquierdo y derecho para todas las tablas del cuerpo.
+    tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for columna, ancho in zip(tabla.columns, anchos_cm):
+        columna.width = Cm(ancho)
     for fila in tabla.rows:
         for celda, ancho in zip(fila.cells, anchos_cm):
             celda.width = Cm(ancho)
@@ -153,12 +159,9 @@ def agregar_titulo_informe(documento, tipo, numero, fecha):
     if numero_visible != "S/N" and "-" not in numero_visible:
         numero_visible = f"{numero_visible}–{fecha.year}"
     izquierda.text = f"{tipo} N° {numero_visible}"
-    derecha.text = (
-        f"FECHA: {fecha:%d/%m/%Y}\n"
-        f"HORA: {fecha:%H:%M} H"
-    )
+    derecha.text = f"FECHA: {fecha:%d/%m/%Y}\nHORA:"
     estilo_celda(izquierda, negrita=True, tamano=12, centrado=True)
-    estilo_celda(derecha, tamano=9, centrado=True)
+    estilo_celda(derecha, tamano=9, centrado=False)
     espacio = documento.add_paragraph()
     espacio.paragraph_format.space_after = Pt(0)
     espacio.paragraph_format.line_spacing = 1.15
@@ -299,7 +302,7 @@ def generar_word(datos, secrets):
     prefalla = tabla_con_encabezados(
         documento,
         ["INSTALACIÓN ELÉCTRICA", "P (MW)"],
-        [3.8, 1.7],
+        [ANCHO_TABLAS_CM / 2, ANCHO_TABLAS_CM / 2],
         fuente="Courier New",
         tamano=9,
     )
@@ -339,7 +342,16 @@ def generar_word(datos, secrets):
 
     # Se respetan los saltos de línea guardados para que cada GH, GT,
     # PCR y señalización aparezca en una línea separada.
-    celda_detalle.text = texto(datos.get("descripcion"))
+    # La hora ya se muestra en la columna izquierda; eliminar únicamente
+    # el prefijo horario repetido al comienzo de la descripción.
+    descripcion = texto(datos.get("descripcion"))
+    descripcion = re.sub(
+        r"^\s*" + re.escape(fecha.strftime("%H:%M")) + r"[ \t]*(?:[-–—:][ \t]*)?",
+        "",
+        descripcion,
+        count=1,
+    )
+    celda_detalle.text = descripcion
     celda_detalle.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
     estilo_celda(celda_detalle, tamano=10)
     for parrafo in celda_detalle.paragraphs:
@@ -356,7 +368,7 @@ def generar_word(datos, secrets):
     protecciones = tabla_con_encabezados(
         documento,
         ["INSTALACIONES", "RELE", "SEÑALIZACION", "INTERRUPTOR", "ESTADO"],
-        [3.85, 2.44, 3.01, 2.92, 2.22],
+        [3.1, 2.6, 3.3, 3.3, 3.2],
         tamano=9,
     )
     lista_protecciones = datos.get("protecciones") or []
@@ -400,9 +412,7 @@ def generar_word(datos, secrets):
             parrafo.paragraph_format.space_after = Pt(2)
         tabla_maniobras = documento.add_table(rows=0, cols=2)
         tabla_maniobras.style = "Table Grid"
-        tabla_maniobras.autofit = False
-        tabla_maniobras.columns[0].width = Cm(2.33)
-        tabla_maniobras.columns[1].width = Cm(12.96)
+        aplicar_ancho(tabla_maniobras, [2.33, ANCHO_TABLAS_CM - 2.33])
         for instante, maniobra in filas:
             agregar_fila(
                 tabla_maniobras,
@@ -420,9 +430,7 @@ def generar_word(datos, secrets):
     if not por_fecha:
         tabla_vacia = documento.add_table(rows=1, cols=2)
         tabla_vacia.style = "Table Grid"
-        tabla_vacia.autofit = False
-        tabla_vacia.columns[0].width = Cm(2.33)
-        tabla_vacia.columns[1].width = Cm(12.96)
+        aplicar_ancho(tabla_vacia, [2.33, ANCHO_TABLAS_CM - 2.33])
 
     documento.add_page_break()
     agregar_parrafo_etiqueta(
