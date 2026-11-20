@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import re
 from uuid import uuid4
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
@@ -369,37 +370,35 @@ def render_staff_portal(url, key, secrets):
         st.warning("No hay centrales activas configuradas.")
         return
 
-    with st.expander("Configurar correlativo global de informes", expanded=False):
+    with st.expander("Numeración de informes por año", expanded=False):
+        st.caption(
+            "Configura el próximo correlativo anual antes de asignar nuevos eventos. "
+            "La numeración pertenece al evento: IPF e IFF siempre usan el mismo número."
+        )
+        anio_config = st.number_input(
+            "Año de numeración", min_value=2020, max_value=2100,
+            value=datetime.now(ZONA).year, step=1, key="staff_anio_numero",
+        )
         try:
-            config_numero = _rpc(url, key, token, "informe_correlativo_configuracion_v1")
-            siguiente_configurado = int(config_numero["siguiente_numero"])
-            st.caption(
-                "La numeración es compartida por todas las centrales y tipos de informe. "
-                "El mismo evento y tipo conserva su número si vuelves a generar el Word."
-            )
-            st.write(f"Próximo número disponible: **{siguiente_configurado:03d}**")
-            with st.form("configurar_correlativo_informes"):
-                st.caption("Escribe 1 para iniciar en 001, 2 para iniciar en 002, etc.")
+            config = _rpc(url, key, token, "informe_correlativo_anual_estado_v1", {"p_anio": int(anio_config)})
+            st.write(f"Último número reservado: **{int(config['ultimo_numero']):03d}-{int(anio_config)}**")
+            st.write(f"Siguiente número disponible: **{int(config['siguiente_numero']):03d}-{int(anio_config)}**")
+            with st.form("numeracion_anual_form"):
                 nuevo_siguiente = st.number_input(
-                    "Número inicial o siguiente número",
-                    min_value=siguiente_configurado,
-                    value=siguiente_configurado,
-                    step=1,
-                    help="Puedes iniciar en 001 antes del primer informe. Por seguridad, no se permite retroceder a números ya usados.",
+                    "Próximo número para nuevos eventos", min_value=int(config["siguiente_numero"]),
+                    value=int(config["siguiente_numero"]), step=1,
+                    help="No se pueden reutilizar números ni reducir el correlativo.",
                 )
-                guardar_correlativo = st.form_submit_button("Guardar numeración")
-            if guardar_correlativo:
-                actualizado = _rpc(
-                    url, key, token, "informe_correlativo_configurar_v1",
-                    {"p_siguiente_numero": int(nuevo_siguiente)},
-                )
-                st.success(
-                    f"Numeración guardada. El próximo informe recibirá "
-                    f"{int(actualizado['siguiente_numero']):03d}."
-                )
+                guardar_numero = st.form_submit_button("Guardar próximo número")
+            if guardar_numero:
+                resp = _rpc(url, key, token, "informe_correlativo_anual_configurar_v1", {
+                    "p_anio": int(anio_config), "p_siguiente_numero": int(nuevo_siguiente),
+                })
+                st.success(f"Numeración configurada: próximo {int(resp['siguiente_numero']):03d}-{int(anio_config)}")
                 st.rerun()
         except Exception as exc:
-            st.error(str(exc))
+            st.error(f"No se pudo consultar o configurar el correlativo anual: {exc}")
+            st.caption("Ejecuta primero el SQL incluido en el paquete en Supabase.")
 
     central = st.selectbox(
         "Central",
@@ -417,13 +416,23 @@ def render_staff_portal(url, key, secrets):
 
     if st.button("Buscar eventos", key="staff_buscar"):
         try:
-            st.session_state.staff_events = _rpc(
+            encontrados = _rpc(
                 url, key, token, "supervisor_eventos_listar_v1",
                 {"p_central": central["id"], "p_desde": desde.isoformat(), "p_hasta": hasta.isoformat()},
             ) or []
+            # El servidor asigna/recupera el correlativo de cada evento una sola vez.
+            # Se procesan en orden temporal para mantener un orden previsible.
+            encontrados.sort(key=lambda e: (str(e.get("ocurrido_en") or ""), str(e.get("id") or "")))
+            if len(encontrados) > 200:
+                st.warning("La búsqueda tiene más de 200 eventos. Reduce el periodo para consultar todos los correlativos.")
+            for item in encontrados[:200]:
+                numero = _rpc(url, key, token, "informe_evento_numero_v1", {"p_evento": item["id"]})
+                item["numero_documento"] = numero["numero_documento"]
+            st.session_state.staff_events = encontrados
             st.session_state.pop("staff_event", None)
+            st.session_state.pop("staff_full_event", None)
         except Exception as exc:
-            st.error(str(exc))
+            st.error(f"Error al buscar eventos y asignar sus correlativos: {exc}")
 
     events = st.session_state.get("staff_events", [])
     events = [e for e in events if e.get("central_id") == central["id"]]
@@ -432,12 +441,13 @@ def render_staff_portal(url, key, secrets):
         return
 
     event_index = st.selectbox(
-        "Evento registrado",
+        "Evento registrado (número de informe · fecha y hora)",
         range(len(events)),
         format_func=lambda i: (
-            datetime.fromisoformat(events[i]["ocurrido_en"].replace("Z", "+00:00"))
-            .astimezone(ZONA).strftime("%d/%m/%Y %H:%M")
-            + " · " + (events[i].get("descripcion") or "")[:90]
+            "Informe N° " + str(events[i].get("numero_documento") or "PENDIENTE")
+            + " | " + datetime.fromisoformat(events[i]["ocurrido_en"].replace("Z", "+00:00"))
+                .astimezone(ZONA).strftime("%d/%m/%Y %H:%M")
+            + " | " + (events[i].get("descripcion") or "")[:60]
         ),
         key="staff_event_index",
     )
@@ -481,6 +491,14 @@ def render_staff_portal(url, key, secrets):
         return str(value).strip()
 
     occurrence = _local_dt(event["ocurrido_en"])
+    def _grupo_legible(codigo):
+        import re
+        match = re.fullmatch(r"(GH|GT)[- ]?(\d+)", str(codigo or "").strip(), flags=re.I)
+        if not match:
+            return codigo or ""
+        nombre = "Grupo Hidráulico" if match.group(1).upper() == "GH" else "Grupo Térmico"
+        return f"{nombre} - {match.group(2).zfill(2)}"
+
     prefalla_rows = []
     for row in event.get("prefalla") or []:
         raw_state = str(row.get("estado_previo") or "").upper()
@@ -494,7 +512,7 @@ def render_staff_portal(url, key, secrets):
             state = "Paralizado"
         power = row.get("potencia_previa_mw")
         prefalla_rows.append({
-            "equipo_id": row["equipo_id"], "Grupo": row.get("codigo", ""),
+            "equipo_id": row["equipo_id"], "Grupo": _grupo_legible(row.get("codigo", "")),
             "Estado": state,
             "Potencia MW": format(Decimal(str(power)).normalize(), "f") if power is not None else "",
         })
@@ -567,7 +585,33 @@ def render_staff_portal(url, key, secrets):
             },
         )
         causa = st.text_area("CAUSA DE LA FALLA", value=original["causa"], max_chars=10000)
-        descripcion = st.text_area("DESCRIPCIÓN", value=original["descripcion"], max_chars=10000, height=150)
+        st.subheader("DESCRIPCIÓN")
+        st.caption("La hora se toma del evento. Registra el código de grupo y su detalle en columnas, igual que en Android. No es necesario completar todos los grupos.")
+        desc_lineas = [line.strip() for line in original["descripcion"].splitlines() if line.strip()]
+        desc_general_lineas = []
+        desc_grupos = []
+        for line in desc_lineas:
+            grupo_match = re.match(r"^((?:GH|GT)[- ]?\d+|GT\s+CAT\s+[^:]+|GT\s+Wilson|PCR\s*\d+(?:\s*\([^)]*\))?|Señalización\s+PCR\s*\d+)(?:\s*:\s*)(.*)$", line, flags=re.I)
+            if grupo_match:
+                desc_grupos.append({"Grupo": grupo_match.group(1), "Detalle": grupo_match.group(2)})
+            else:
+                # Los datos antiguos podían incluir HH:MM - al inicio del texto.
+                if not desc_general_lineas:
+                    line = re.sub(r"^\d{1,2}:\d{2}\s*-\s*", "", line)
+                desc_general_lineas.append(line)
+        desc_general = st.text_area("Descripción general", value="\n".join(desc_general_lineas), max_chars=10000)
+        if not desc_grupos:
+            desc_grupos = [{"Grupo": "", "Detalle": ""}]
+        desc_df = pd.DataFrame(desc_grupos).astype("string")
+        desc_editor = st.data_editor(
+            desc_df, num_rows="dynamic", hide_index=True, width="stretch",
+            key=f"staff_desc_{event_id}_{event.get('revision', 1)}",
+            column_config={
+                "Grupo": st.column_config.TextColumn(help="Ejemplo: GH-01, GT-02 o PCR391"),
+                "Detalle": st.column_config.TextColumn(width="large", help="Ejemplo: No opera."),
+            },
+        )
+        st.caption(f"Hora del evento: {hora_inicio.strftime('%H:%M')} (no se duplica en el texto del Word).")
 
         st.subheader("SEÑALIZACIÓN DE LAS PROTECCIONES")
         st.caption("Relé, señalización e interruptor pueden quedar vacíos. Si llenas una fila, selecciona Abierto o Cerrado.")
@@ -597,6 +641,15 @@ def render_staff_portal(url, key, secrets):
 
     if guardar_evento:
         try:
+            desc_detalles = []
+            for fila in desc_editor.to_dict("records"):
+                grupo = _clean(fila.get("Grupo"))
+                detalle = _clean(fila.get("Detalle"))
+                if grupo and grupo.lower() != "<na>" and detalle and detalle.lower() != "<na>":
+                    desc_detalles.append(f"{grupo}: {detalle}")
+                elif detalle and detalle.lower() != "<na>":
+                    desc_detalles.append(detalle)
+            descripcion = "\n".join(x for x in [desc_general.strip(), *desc_detalles] if x).strip()
             if not descripcion.strip():
                 raise ValueError("Completa la descripción del evento.")
             event_datetime = datetime.combine(fecha, hora_inicio, tzinfo=ZONA)
@@ -706,6 +759,12 @@ def render_staff_portal(url, key, secrets):
                     },
                 })
                 st.session_state.staff_full_event = updated
+                st.session_state.pop("staff_report_request", None)  # Nueva revisión -> captura Word nueva
+                st.session_state.pop("staff_word", None)
+                for item in st.session_state.get("staff_events", []):
+                    if item.get("id") == event_id:
+                        item["ocurrido_en"] = updated.get("ocurrido_en", event_datetime.isoformat())
+                        item["descripcion"] = descripcion.strip()
                 st.session_state.staff_edit_saved_event = event_id
                 st.rerun()
         except Exception as exc:
@@ -728,7 +787,14 @@ def render_staff_portal(url, key, secrets):
 
     st.divider()
     st.subheader("Generar informe Word")
-    tipo = st.selectbox("Tipo de informe", ["IPF", "IFF"], key="staff_tipo_informe")
+    numero_actual = str(event_summary.get("numero_documento") or "")
+    tipo = st.selectbox(
+        "Seleccione el documento que desea generar", ["IPF", "IFF"],
+        key="staff_tipo_informe",
+        help="IPF = preliminar; IFF = final. Los campos opcionales no impiden seleccionar IFF.",
+    )
+    st.info(f"Se generará: **{tipo} N° {numero_actual or 'PENDIENTE'}** · "
+            f"{occurrence.strftime('%d/%m/%Y %H:%M')}")
     
     if st.button("Generar informe Word", type="primary", key="staff_generar_word"):
         etapa = "Inicialización"
@@ -751,6 +817,8 @@ def render_staff_portal(url, key, secrets):
                 "informe_preparar_v7",
                 {"p_evento": event["id"], "p_tipo": tipo, "p_solicitud": solicitud["id"]}
             )
+            if numero_actual and str(snapshot.get("numero_documento") or snapshot.get("numero_informe") or "") != numero_actual:
+                raise ValueError("El número devuelto por Supabase no coincide con el reservado para el evento.")
             snapshot["numero_informe"] = (
                 snapshot.get("numero_informe") or snapshot.get("numero_documento")
             )
