@@ -325,10 +325,28 @@ def generar_word(datos, secrets):
         "7.   DESCRIPCION",
         espacio_antes=5,
     )
-    descripcion = documento.add_paragraph(style="Body Text")
-    descripcion.paragraph_format.space_before = Pt(0)
-    descripcion.paragraph_format.space_after = Pt(8)
-    descripcion.add_run(texto(datos.get("descripcion"))).font.size = Pt(11)
+    # Tabla de dos columnas igual al modelo del informe:
+    # hora de ocurrencia centrada verticalmente y descripción completa a la derecha.
+    tabla_descripcion = documento.add_table(rows=1, cols=2)
+    tabla_descripcion.style = "Table Grid"
+    tabla_descripcion.alignment = WD_TABLE_ALIGNMENT.CENTER
+    aplicar_ancho(tabla_descripcion, [2.7, 12.8])
+    celda_hora, celda_detalle = tabla_descripcion.rows[0].cells
+
+    celda_hora.text = fecha.strftime("%H:%M")
+    celda_hora.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+    estilo_celda(celda_hora, tamano=10, centrado=True)
+
+    # Se respetan los saltos de línea guardados para que cada GH, GT,
+    # PCR y señalización aparezca en una línea separada.
+    celda_detalle.text = texto(datos.get("descripcion"))
+    celda_detalle.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+    estilo_celda(celda_detalle, tamano=10)
+    for parrafo in celda_detalle.paragraphs:
+        parrafo.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        parrafo.paragraph_format.space_before = Pt(0)
+        parrafo.paragraph_format.space_after = Pt(0)
+        parrafo.paragraph_format.line_spacing = 1.0
 
     agregar_parrafo_etiqueta(
         documento,
