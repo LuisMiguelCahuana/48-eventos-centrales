@@ -744,33 +744,19 @@ def render_staff_portal(url, key, secrets):
                 }
                 st.session_state.staff_report_request = solicitud
     
-            # PASO 1: Preparar información
-            etapa = "informe_preparar_v6"
-    
+            # Preparar IPF/IFF con la misma reserva anual por evento (Supabase V7).
+            etapa = "informe_preparar_v7"
             snapshot = _rpc(
                 url, key, token,
-                "informe_preparar_v6",
-                {
-                    "p_evento": event["id"],
-                    "p_tipo": tipo,
-                    "p_solicitud": solicitud["id"],
-                }
+                "informe_preparar_v7",
+                {"p_evento": event["id"], "p_tipo": tipo, "p_solicitud": solicitud["id"]}
             )
-    
-            # PASO 2: Asignar correlativo
-            etapa = "informe_correlativo_asignar_v1"
-    
-            correlativo = _rpc(
-                url, key, token,
-                "informe_correlativo_asignar_v1",
-                {
-                    "p_evento": event["id"],
-                    "p_tipo": tipo,
-                }
+            snapshot["numero_informe"] = (
+                snapshot.get("numero_informe") or snapshot.get("numero_documento")
             )
-    
-            snapshot["numero_informe"] = correlativo["numero_informe"]
-    
+            if not snapshot["numero_informe"]:
+                raise ValueError("La función V7 no devolvió número de informe.")
+
             # PASO 3: Generar Word
             etapa = "generar_word"
     
