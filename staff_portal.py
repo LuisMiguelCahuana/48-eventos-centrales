@@ -511,10 +511,16 @@ def render_staff_portal(url, key, secrets):
         else:
             state = "Paralizado"
         power = row.get("potencia_previa_mw")
+        # Preferir la representación exacta capturada por el operador.
+        original_power = row.get("potencia_previa_texto")
+        shown_power = (
+            str(original_power) if original_power is not None and str(original_power) != ""
+            else (format(Decimal(str(power)).normalize(), "f") if power is not None else "")
+        )
         prefalla_rows.append({
             "equipo_id": row["equipo_id"], "Grupo": _grupo_legible(row.get("codigo", "")),
             "Estado": state,
-            "Potencia MW": format(Decimal(str(power)).normalize(), "f") if power is not None else "",
+            "Potencia MW": shown_power,
         })
     prefalla_df = pd.DataFrame(prefalla_rows, columns=["equipo_id", "Grupo", "Estado", "Potencia MW"])
     for col in prefalla_df.columns:
@@ -580,7 +586,7 @@ def render_staff_portal(url, key, secrets):
                     options=["Paralizado", "Con potencia", "Sin completar"], required=True,
                 ),
                 "Potencia MW": st.column_config.TextColumn(
-                    help="Escribe el decimal sin ceros innecesarios, por ejemplo 0.5."
+                    help="Escribe la potencia tal como debe aparecer en el Word, por ejemplo 0.530. Se conservarán los ceros finales."
                 ),
             },
         )
@@ -671,10 +677,13 @@ def render_staff_portal(url, key, secrets):
                         raise ValueError(f"Ingresa una potencia decimal válida para {row.get('Grupo')}.") from None
                     if not power_decimal.is_finite() or power_decimal < 0 or power_decimal.as_tuple().exponent < -6:
                         raise ValueError(f"La potencia de {row.get('Grupo')} debe ser un decimal positivo de hasta seis cifras.")
-                    power = format(power_decimal.normalize(), "f")
+                    power = power_text  # Nunca normalizar: 0.530 debe permanecer 0.530.
                 elif power_text:
                     raise ValueError(f"Borra la potencia de {row.get('Grupo')} porque su estado es {state}.")
-                prefalla_payload.append({"equipo_id": row["equipo_id"], "estado": state_map[state], "potencia_mw": power})
+                prefalla_payload.append({
+                    "equipo_id": row["equipo_id"], "estado": state_map[state],
+                    "potencia_mw": power, "potencia_previa_texto": power,
+                })
 
             protection_payload = []
             for row in protecciones_editadas.to_dict("records"):

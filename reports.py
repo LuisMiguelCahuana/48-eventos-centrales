@@ -313,7 +313,13 @@ def generar_word(datos, secrets):
         elif estado == "SIN_COMPLETAR":
             potencia = ""
         else:
-            potencia = potencia_texto(grupo.get("potencia_previa_mw"))
+            # El texto original tiene prioridad sobre el valor NUMERIC(14,6).
+            potencia_original = grupo.get("potencia_previa_texto")
+            potencia = (
+                str(potencia_original)
+                if potencia_original is not None and str(potencia_original) != ""
+                else potencia_texto(grupo.get("potencia_previa_mw"))
+            )
         agregar_fila(
             prefalla,
             [grupo.get("codigo"), potencia],
