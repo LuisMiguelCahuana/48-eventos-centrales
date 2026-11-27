@@ -63,6 +63,56 @@ def _rpc(url, key, access_token, nombre, payload=None):
 
 
 
+def _hora_informe_obtener(url, key, access_token, evento_id):
+    """Obtiene la hora de elaboración persistida para un evento."""
+    response = requests.get(
+        f"{url.rstrip('/')}/rest/v1/informe_horas_elaboracion",
+        headers={
+            "apikey": key,
+            "Authorization": f"Bearer {access_token}",
+            "Accept-Profile": "operaciones",
+            "Accept": "application/json",
+        },
+        params={"evento_id": f"eq.{evento_id}", "select": "hora_elaboracion"},
+        timeout=(10, 30),
+    )
+    if not response.ok:
+        raise RuntimeError(
+            "No se pudo consultar la hora guardada. Verifica que hayas ejecutado "
+            "el SQL de creación de operaciones.informe_horas_elaboracion en Supabase. "
+            f"Detalle: HTTP {response.status_code} {response.text[:500]}"
+        )
+    rows = response.json() or []
+    if not rows:
+        return ""
+    value = str(rows[0].get("hora_elaboracion") or "")
+    return value[:5]
+
+
+def _hora_informe_guardar(url, key, access_token, evento_id, hora):
+    """Inserta o actualiza la hora de elaboración de un evento."""
+    response = requests.post(
+        f"{url.rstrip('/')}/rest/v1/informe_horas_elaboracion",
+        headers={
+            "apikey": key,
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "Content-Profile": "operaciones",
+            "Prefer": "resolution=merge-duplicates,return=representation",
+        },
+        params={"on_conflict": "evento_id"},
+        json={"evento_id": evento_id, "hora_elaboracion": hora},
+        timeout=(10, 30),
+    )
+    if not response.ok:
+        raise RuntimeError(
+            "No se pudo guardar la hora en Supabase. Verifica que hayas ejecutado "
+            "el SQL de creación de operaciones.informe_horas_elaboracion. "
+            f"Detalle: HTTP {response.status_code} {response.text[:500]}"
+        )
+    return True
+
+
 def _login(url, key, email, password):
     """
     Inicia sesión con Supabase Auth usando correo y contraseña.
@@ -796,20 +846,51 @@ def render_staff_portal(url, key, secrets):
     st.divider()
     st.subheader("Vista previa y generación del informe Word")
     numero_actual = str(event_summary.get("numero_documento") or "")
-    tipo = st.selectbox(
+    # La hora se almacena por evento en Supabase y se comparte entre IPF e IFF.
+    hora_state_key = f"staff_hora_elaboracion_{event_id}"
+    hora_error_key = f"staff_hora_error_{event_id}"
+    if hora_state_key not in st.session_state:
+        try:
+            st.session_state[hora_state_key] = _hora_informe_obtener(
+                url, key, token, event_id
+            )
+            st.session_state.pop(hora_error_key, None)
+        except Exception as exc:
+            st.session_state[hora_state_key] = ""
+            st.session_state[hora_error_key] = str(exc)
+
+    col_tipo, col_hora, col_guardar_hora = st.columns([1.35, 1.15, 0.75], vertical_alignment="bottom")
+    tipo = col_tipo.selectbox(
         "Seleccione el documento que desea generar", ["IPF", "IFF"],
         key="staff_tipo_informe",
         help="IPF = preliminar; IFF = final. Los campos opcionales no impiden seleccionar IFF.",
     )
+    hora_elaboracion = col_hora.text_input(
+        "HORA DE ELABORACIÓN DEL INFORME (HH:MM)",
+        placeholder="Ejemplo: 17:30",
+        key=hora_state_key,
+        help="La hora guardada se conservará para este evento y podrás modificarla.",
+    ).strip()
+    guardar_hora = col_guardar_hora.button(
+        "Guardar hora" if not hora_elaboracion else "Guardar / actualizar",
+        key=f"staff_guardar_hora_{event_id}",
+        use_container_width=True,
+    )
+
+    if st.session_state.get(hora_error_key):
+        st.error(st.session_state[hora_error_key])
+    if guardar_hora:
+        try:
+            datetime.strptime(hora_elaboracion, "%H:%M")
+            _hora_informe_guardar(url, key, token, event_id, hora_elaboracion)
+            st.success(f"Hora de elaboración guardada para este evento: {hora_elaboracion}.")
+        except ValueError:
+            st.error("La hora debe tener el formato HH:MM (por ejemplo, 17:30).")
+        except Exception as exc:
+            st.error(str(exc))
+
     st.info(f"Se preparará: **{tipo} N° {numero_actual or 'PENDIENTE'}** · "
             f"{occurrence.strftime('%d/%m/%Y %H:%M')}")
-    hora_elaboracion = st.text_input(
-        "HORA DE ELABORACIÓN DEL INFORME (HH:MM)",
-        value=st.session_state.get("staff_hora_elaboracion", ""),
-        placeholder="Ejemplo: 17:30",
-        key="staff_hora_elaboracion",
-        help="Ingresa la hora en que se está elaborando el informe. Este dato aparecerá junto a HORA en el encabezado del Word.",
-    ).strip()
 
     def validar_hora_elaboracion(mensaje):
         if not hora_elaboracion:
@@ -820,7 +901,12 @@ def render_staff_portal(url, key, secrets):
         except ValueError:
             st.error("La hora de elaboración debe tener el formato HH:MM (por ejemplo, 17:30).")
             return False
-        return True
+        try:
+            _hora_informe_guardar(url, key, token, event_id, hora_elaboracion)
+            return True
+        except Exception as exc:
+            st.error(f"No se pudo guardar la hora de elaboración en el evento: {exc}")
+            return False
 
     def preparar_snapshot_informe():
         identidad = (event["id"], tipo)
