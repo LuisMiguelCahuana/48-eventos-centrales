@@ -861,11 +861,18 @@ def render_staff_portal(url, key, secrets):
         docx_b64 = base64.b64encode(preview["docx"]).decode("ascii")
         preview_html = f'''        <div id="docx-preview" style="background:#e5e7eb;padding:16px;min-height:500px;overflow:auto;"></div>
         <div id="docx-status" style="font:14px Arial,sans-serif;color:#555;padding:8px;">Cargando vista previa del Word…</div>
+        <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
         <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.6/dist/docx-preview.min.js"></script>
         <script>
         (async function() {{
           const status = document.getElementById('docx-status');
           try {{
+            if (typeof JSZip === 'undefined' || typeof JSZip.loadAsync !== 'function') {{
+              throw new Error('No se pudo cargar JSZip. Verifica la conexión a internet o el acceso al CDN.');
+            }}
+            if (typeof docx === 'undefined' || typeof docx.renderAsync !== 'function') {{
+              throw new Error('No se pudo cargar la biblioteca de vista previa de Word.');
+            }}
             const raw = atob('{docx_b64}');
             const bytes = new Uint8Array(raw.length);
             for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
