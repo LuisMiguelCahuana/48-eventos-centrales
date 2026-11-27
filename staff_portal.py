@@ -451,21 +451,26 @@ def render_staff_portal(url, key, secrets):
             st.error(f"No se pudo consultar o configurar el correlativo anual: {exc}")
             st.caption("Ejecuta primero el SQL incluido en el paquete en Supabase.")
 
-    central = st.selectbox(
+    hoy = datetime.now(ZONA).date()
+    # Filtros de búsqueda en una sola fila para aprovechar mejor el espacio.
+    col_central, col_desde, col_hasta, col_buscar = st.columns(
+        [2.2, 1.0, 1.0, 0.9],
+        vertical_alignment="bottom",
+    )
+    central = col_central.selectbox(
         "Central",
         centrales,
         format_func=lambda c: f"{c['unidad_negocio']} · CH {c['nombre']}",
         key="staff_central",
     )
-    hoy = datetime.now(ZONA).date()
-    col1, col2 = st.columns(2)
-    desde = col1.date_input("Desde", value=hoy - timedelta(days=30), key="staff_desde")
-    hasta = col2.date_input("Hasta", value=hoy, key="staff_hasta")
+    desde = col_desde.date_input("Desde", value=hoy - timedelta(days=30), key="staff_desde")
+    hasta = col_hasta.date_input("Hasta", value=hoy, key="staff_hasta")
+    buscar_eventos = col_buscar.button("Buscar eventos", key="staff_buscar", use_container_width=True)
     if desde > hasta:
         st.error("La fecha inicial no puede ser posterior a la fecha final.")
         return
 
-    if st.button("Buscar eventos", key="staff_buscar"):
+    if buscar_eventos:
         try:
             encontrados = _rpc(
                 url, key, token, "supervisor_eventos_listar_v1",
