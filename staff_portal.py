@@ -1,5 +1,6 @@
 """Portal autenticado para supervisión y coordinación."""
 from datetime import datetime, timedelta
+import base64
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
@@ -536,16 +537,20 @@ def render_staff_portal(url, key, secrets):
     protection_df = pd.DataFrame(protection_rows).astype("string")
 
     maneuver_rows = []
+    # Se conserva internamente cualquier valor histórico, aunque ya no se muestre
+    # ni se edite la potencia en la sección de maniobras.
+    potencia_maniobra_existente = {
+        str(row.get("id")): row.get("potencia_mw")
+        for row in (event.get("maniobras") or []) if row.get("id")
+    }
     for row in event.get("maniobras") or []:
         maneuver_rows.append({
             "id": row.get("id") or "",
             "Hora": _local_dt(row["ocurrido_en"]).strftime("%H:%M"),
             "Maniobra": row.get("accion") or "",
-            "Potencia MW": format(Decimal(str(row["potencia_mw"])).normalize(), "f")
-            if row.get("potencia_mw") is not None else "",
         })
     if not maneuver_rows:
-        maneuver_rows = [{"id": "", "Hora": "", "Maniobra": "", "Potencia MW": ""}]
+        maneuver_rows = [{"id": "", "Hora": "", "Maniobra": ""}]
     maneuver_df = pd.DataFrame(maneuver_rows).astype("string")
 
     original = {
@@ -564,7 +569,7 @@ def render_staff_portal(url, key, secrets):
         } for row in protection_rows],
         "maniobras": [{
             "id": row.get("id") or "", "Hora": row.get("Hora") or "",
-            "Maniobra": row.get("Maniobra") or "", "Potencia MW": row.get("Potencia MW") or "",
+            "Maniobra": row.get("Maniobra") or "",
         } for row in maneuver_rows],
     }
 
@@ -637,7 +642,6 @@ def render_staff_portal(url, key, secrets):
                 "id": None,
                 "Hora": st.column_config.TextColumn(help="Formato HH:MM, por ejemplo 08:45."),
                 "Maniobra": st.column_config.TextColumn(width="large"),
-                "Potencia MW": st.column_config.TextColumn(help="Opcional."),
             },
         )
         observaciones = st.text_area("OBSERVACIONES", value=original["observaciones"], max_chars=10000)
@@ -704,8 +708,8 @@ def render_staff_portal(url, key, secrets):
             current_day = fecha
             previous_time = hora_inicio
             for row in maniobras_editadas.to_dict("records"):
-                action, clock, power_text = _clean(row.get("Maniobra")), _clean(row.get("Hora")), _clean(row.get("Potencia MW"))
-                if not action and not clock and not power_text:
+                action, clock = _clean(row.get("Maniobra")), _clean(row.get("Hora"))
+                if not action and not clock:
                     continue
                 if not action or not clock:
                     raise ValueError("Completa la hora y descripción de cada maniobra.")
@@ -718,18 +722,11 @@ def render_staff_portal(url, key, secrets):
                 when = datetime.combine(current_day, clock_value, tzinfo=ZONA)
                 if when.timestamp() > datetime.now(ZONA).timestamp() + 300:
                     raise ValueError("Revisa el orden de las horas: una maniobra quedó en el futuro.")
-                power = None
-                if power_text:
-                    try:
-                        value = Decimal(power_text)
-                    except InvalidOperation:
-                        raise ValueError("La potencia de una maniobra no es válida.") from None
-                    if not value.is_finite() or value < 0 or value.as_tuple().exponent < -6:
-                        raise ValueError("La potencia de una maniobra debe ser positiva y tener hasta seis decimales.")
-                    power = format(value.normalize(), "f")
+                maneuver_id = _clean(row.get("id")) or str(uuid4())
                 maneuver_payload.append({
-                    "id": _clean(row.get("id")) or str(uuid4()),
-                    "hora": clock, "ocurrido_en": when.isoformat(), "accion": action, "potencia_mw": power,
+                    "id": maneuver_id,
+                    "hora": clock, "ocurrido_en": when.isoformat(), "accion": action,
+                    "potencia_mw": potencia_maniobra_existente.get(maneuver_id),
                 })
                 previous_time = clock_value
 
@@ -738,7 +735,7 @@ def render_staff_portal(url, key, secrets):
                 for x in protection_payload
             ]
             maneuver_normalized = [
-                {"id": x["id"], "Hora": x["hora"], "Maniobra": x["accion"], "Potencia MW": x["potencia_mw"] or ""}
+                {"id": x["id"], "Hora": x["hora"], "Maniobra": x["accion"]}
                 for x in maneuver_payload
             ]
             prefalla_normalized = [
@@ -771,6 +768,7 @@ def render_staff_portal(url, key, secrets):
                 st.session_state.staff_full_event = updated
                 st.session_state.pop("staff_report_request", None)  # Nueva revisión -> captura Word nueva
                 st.session_state.pop("staff_word", None)
+                st.session_state.pop("staff_word_preview", None)
                 for item in st.session_state.get("staff_events", []):
                     if item.get("id") == event_id:
                         item["ocurrido_en"] = updated.get("ocurrido_en", event_datetime.isoformat())
@@ -796,73 +794,99 @@ def render_staff_portal(url, key, secrets):
         st.caption("Este evento no tiene fotografías adjuntas.")
 
     st.divider()
-    st.subheader("Generar informe Word")
+    st.subheader("Vista previa y generación del informe Word")
     numero_actual = str(event_summary.get("numero_documento") or "")
     tipo = st.selectbox(
         "Seleccione el documento que desea generar", ["IPF", "IFF"],
         key="staff_tipo_informe",
         help="IPF = preliminar; IFF = final. Los campos opcionales no impiden seleccionar IFF.",
     )
-    st.info(f"Se generará: **{tipo} N° {numero_actual or 'PENDIENTE'}** · "
+    st.info(f"Se preparará: **{tipo} N° {numero_actual or 'PENDIENTE'}** · "
             f"{occurrence.strftime('%d/%m/%Y %H:%M')}")
-    
-    if st.button("Generar informe Word", type="primary", key="staff_generar_word"):
-        etapa = "Inicialización"
-    
-        try:
-            identidad = (event["id"], tipo)
-            solicitud = st.session_state.get("staff_report_request")
-    
-            if not solicitud or solicitud.get("identity") != identidad:
-                solicitud = {
-                    "identity": identidad,
-                    "id": str(uuid4())
-                }
-                st.session_state.staff_report_request = solicitud
-    
-            # Preparar IPF/IFF con la misma reserva anual por evento (Supabase V7).
-            etapa = "informe_preparar_v7"
-            snapshot = _rpc(
-                url, key, token,
-                "informe_preparar_v7",
-                {"p_evento": event["id"], "p_tipo": tipo, "p_solicitud": solicitud["id"]}
-            )
-            if numero_actual and str(snapshot.get("numero_documento") or snapshot.get("numero_informe") or "") != numero_actual:
-                raise ValueError("El número devuelto por Supabase no coincide con el reservado para el evento.")
-            snapshot["numero_informe"] = (
-                snapshot.get("numero_informe") or snapshot.get("numero_documento")
-            )
-            if not snapshot["numero_informe"]:
-                raise ValueError("La función V7 no devolvió número de informe.")
 
-            # PASO 3: Generar Word
-            etapa = "generar_word"
-    
+    def preparar_snapshot_informe():
+        identidad = (event["id"], tipo)
+        solicitud = st.session_state.get("staff_report_request")
+        if not solicitud or solicitud.get("identity") != identidad:
+            solicitud = {"identity": identidad, "id": str(uuid4())}
+            st.session_state.staff_report_request = solicitud
+        snapshot_local = _rpc(
+            url, key, token, "informe_preparar_v7",
+            {"p_evento": event["id"], "p_tipo": tipo, "p_solicitud": solicitud["id"]}
+        )
+        numero_snapshot = str(snapshot_local.get("numero_documento") or snapshot_local.get("numero_informe") or "")
+        if numero_actual and numero_snapshot != numero_actual:
+            raise ValueError("El número devuelto por Supabase no coincide con el reservado para el evento.")
+        snapshot_local["numero_informe"] = snapshot_local.get("numero_informe") or snapshot_local.get("numero_documento")
+        if not snapshot_local["numero_informe"]:
+            raise ValueError("La función V7 no devolvió número de informe.")
+        return snapshot_local
+
+    col_preview, col_generar = st.columns(2)
+    if col_preview.button("Vista previa del informe Word", key="staff_preview_word"):
+        etapa = "Preparar vista previa"
+        try:
+            snapshot = preparar_snapshot_informe()
+            word_preview = generar_word(snapshot, secrets)
+            st.session_state.staff_word_preview = {
+                "event_id": event["id"], "tipo": tipo,
+                "numero": snapshot["numero_informe"],
+                "docx": word_preview,
+            }
+            st.success("Vista previa del documento Word lista. Revisa el formato antes de descargarlo.")
+        except Exception as exc:
+            st.error(f"No se pudo preparar la vista previa. Etapa: {etapa}. Detalle: {type(exc).__name__}: {exc}")
+
+    if col_generar.button("Generar informe Word", type="primary", key="staff_generar_word"):
+        etapa = "Inicialización"
+        try:
+            etapa = "Preparar informe"
+            snapshot = preparar_snapshot_informe()
+            etapa = "Generar Word"
             word = generar_word(snapshot, secrets)
-    
-            fecha = datetime.fromisoformat(
-                snapshot["ocurrido_en"].replace("Z", "+00:00")
-            ).astimezone(ZONA)
-    
+            fecha = datetime.fromisoformat(snapshot["ocurrido_en"].replace("Z", "+00:00")).astimezone(ZONA)
             nombre = (
                 f"{tipo} N° {snapshot['numero_informe']} Evento CH "
                 f"{snapshot['central']} {fecha:%d-%m-%Y}.docx"
             )
-    
-            st.session_state.staff_word = {
-                "event_id": event["id"],
-                "name": nombre,
-                "bytes": word
-            }
-    
+            st.session_state.staff_word = {"event_id": event["id"], "name": nombre, "bytes": word}
             st.success("Informe Word generado correctamente.")
-    
         except Exception as exc:
-            st.error(
-                f"Error en la etapa: {etapa}\n\n"
-                f"Detalle técnico: {type(exc).__name__}: {exc}"
-            )
+            st.error(f"Error en la etapa: {etapa}\n\nDetalle técnico: {type(exc).__name__}: {exc}")
 
+    preview = st.session_state.get("staff_word_preview")
+    if preview and preview.get("event_id") == event["id"] and preview.get("tipo") == tipo:
+        st.markdown(f"**Vista previa del Word: {tipo} N° {preview['numero']}**")
+        st.caption("Visualización del archivo DOCX generado. El botón de descarga entregará este mismo documento.")
+        docx_b64 = base64.b64encode(preview["docx"]).decode("ascii")
+        preview_html = f'''        <div id="docx-preview" style="background:#e5e7eb;padding:16px;min-height:500px;overflow:auto;"></div>
+        <div id="docx-status" style="font:14px Arial,sans-serif;color:#555;padding:8px;">Cargando vista previa del Word…</div>
+        <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.6/dist/docx-preview.min.js"></script>
+        <script>
+        (async function() {{
+          const status = document.getElementById('docx-status');
+          try {{
+            const raw = atob('{docx_b64}');
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            const blob = new Blob([bytes], {{type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}});
+            await docx.renderAsync(blob, document.getElementById('docx-preview'), null, {{
+              className: 'docx', inWrapper: true, ignoreWidth: false,
+              ignoreHeight: false, breakPages: true, renderHeaders: true,
+              renderFooters: true, renderFootnotes: true, renderEndnotes: true
+            }});
+            status.textContent = 'Vista previa cargada. Desplázate para revisar todas las páginas.';
+          }} catch (error) {{
+            status.textContent = 'No se pudo cargar la vista previa en este navegador: ' + error;
+          }}
+        }})();
+        </script>
+        <style>
+          #docx-preview .docx-wrapper {{ background:#e5e7eb;padding:18px 0; }}
+          #docx-preview .docx {{ margin:0 auto 18px;background:white;box-shadow:0 2px 10px #999; }}
+        </style>
+        '''
+        components.html(preview_html, height=1100, scrolling=True)
 
     generated = st.session_state.get("staff_word")
     if generated and generated.get("event_id") == event["id"]:
