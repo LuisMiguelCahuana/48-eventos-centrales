@@ -574,6 +574,8 @@ def render_staff_portal(url, key, secrets):
         fecha = col_fecha.date_input("Fecha del hecho", value=occurrence.date())
         hora_inicio = col_hora.time_input("Hora del hecho — Perú", value=occurrence.time().replace(tzinfo=None), step=60)
 
+        causa = st.text_area("CAUSA DE LA FALLA", value=original["causa"], max_chars=10000)
+
         st.subheader("CONFIGURACIÓN PRE-FALLA")
         st.caption("Corrige el estado y la potencia de los grupos registrados en el evento.")
         prefalla_editada = st.data_editor(
@@ -590,7 +592,6 @@ def render_staff_portal(url, key, secrets):
                 ),
             },
         )
-        causa = st.text_area("CAUSA DE LA FALLA", value=original["causa"], max_chars=10000)
         st.subheader("DESCRIPCIÓN")
         st.caption("La hora se toma del evento. Registra el código de grupo y su detalle en columnas, igual que en Android. No es necesario completar todos los grupos.")
         desc_lineas = [line.strip() for line in original["descripcion"].splitlines() if line.strip()]
