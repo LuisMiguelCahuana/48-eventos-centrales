@@ -149,7 +149,7 @@ def agregar_fila(
         )
 
 
-def agregar_titulo_informe(documento, tipo, numero, fecha):
+def agregar_titulo_informe(documento, tipo, numero, fecha, hora_elaboracion):
     tabla = documento.add_table(rows=1, cols=2)
     tabla.style = "Table Grid"
     tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -159,7 +159,7 @@ def agregar_titulo_informe(documento, tipo, numero, fecha):
     if numero_visible != "S/N" and "-" not in numero_visible:
         numero_visible = f"{numero_visible}–{fecha.year}"
     izquierda.text = f"{tipo} N° {numero_visible}"
-    derecha.text = f"FECHA: {fecha:%d/%m/%Y}\nHORA:"
+    derecha.text = f"FECHA: {fecha:%d/%m/%Y}\nHORA: {hora_elaboracion}"
     estilo_celda(izquierda, negrita=True, tamano=12, centrado=True)
     estilo_celda(derecha, tamano=9, centrado=False)
     espacio = documento.add_paragraph()
@@ -275,7 +275,7 @@ def generar_word(datos, secrets):
     numero = texto(datos.get("numero_informe"))
     instalacion = texto(datos.get("instalacion"))
 
-    agregar_titulo_informe(documento, tipo, numero, fecha)
+    agregar_titulo_informe(documento, tipo, numero, fecha, datos.get("hora_elaboracion", ""))
 
     for etiqueta, valor in [
         ("1.   FECHA", fecha.strftime("%d/%m/%Y")),

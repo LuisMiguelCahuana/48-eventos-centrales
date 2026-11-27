@@ -803,6 +803,24 @@ def render_staff_portal(url, key, secrets):
     )
     st.info(f"Se preparará: **{tipo} N° {numero_actual or 'PENDIENTE'}** · "
             f"{occurrence.strftime('%d/%m/%Y %H:%M')}")
+    hora_elaboracion = st.text_input(
+        "HORA DE ELABORACIÓN DEL INFORME (HH:MM)",
+        value=st.session_state.get("staff_hora_elaboracion", ""),
+        placeholder="Ejemplo: 17:30",
+        key="staff_hora_elaboracion",
+        help="Ingresa la hora en que se está elaborando el informe. Este dato aparecerá junto a HORA en el encabezado del Word.",
+    ).strip()
+
+    def validar_hora_elaboracion(mensaje):
+        if not hora_elaboracion:
+            st.error(mensaje)
+            return False
+        try:
+            datetime.strptime(hora_elaboracion, "%H:%M")
+        except ValueError:
+            st.error("La hora de elaboración debe tener el formato HH:MM (por ejemplo, 17:30).")
+            return False
+        return True
 
     def preparar_snapshot_informe():
         identidad = (event["id"], tipo)
@@ -826,7 +844,12 @@ def render_staff_portal(url, key, secrets):
     if col_preview.button("Vista previa del informe Word", key="staff_preview_word"):
         etapa = "Preparar vista previa"
         try:
+            if not validar_hora_elaboracion(
+                "El informe Word que deseas visualizar no tiene registrada la hora de elaboración. Debes colocarla antes de continuar."
+            ):
+                st.stop()
             snapshot = preparar_snapshot_informe()
+            snapshot["hora_elaboracion"] = hora_elaboracion
             word_preview = generar_word(snapshot, secrets)
             st.session_state.staff_word_preview = {
                 "event_id": event["id"], "tipo": tipo,
@@ -840,8 +863,13 @@ def render_staff_portal(url, key, secrets):
     if col_generar.button("Generar informe Word", type="primary", key="staff_generar_word"):
         etapa = "Inicialización"
         try:
+            if not validar_hora_elaboracion(
+                "El informe Word no tiene registrada la hora de elaboración. Debes colocarla antes de generar el documento."
+            ):
+                st.stop()
             etapa = "Preparar informe"
             snapshot = preparar_snapshot_informe()
+            snapshot["hora_elaboracion"] = hora_elaboracion
             etapa = "Generar Word"
             word = generar_word(snapshot, secrets)
             fecha = datetime.fromisoformat(snapshot["ocurrido_en"].replace("Z", "+00:00")).astimezone(ZONA)
