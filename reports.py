@@ -346,14 +346,48 @@ def generar_word(datos, secrets):
         descripcion,
         count=1,
     )
-    celda_detalle.text = descripcion
+    # Reconstruir los grupos GH/GT en líneas independientes incluso si
+    # el texto recibido desde la base de datos llegó con los grupos unidos
+    # por espacios. Los saltos de la descripción general sí se conservan.
+    patron_grupo = re.compile(
+        r"(?<![A-Za-z0-9])((?:GH|GT)[- ]?\d+|GT\s+CAT\s+[^:]+|GT\s+Wilson|"
+        r"PCR\s*\d+(?:\s*\([^)]*\))?|Señalización\s+PCR\s*\d+)\s*:",
+        flags=re.IGNORECASE,
+    )
+    coincidencias = list(patron_grupo.finditer(descripcion))
+    bloques = []
+    if coincidencias:
+        texto_general = descripcion[:coincidencias[0].start()].rstrip()
+        if texto_general:
+            bloques.extend(("general", linea) for linea in texto_general.splitlines())
+            bloques.append(("separador", ""))
+        for indice, coincidencia in enumerate(coincidencias):
+            inicio_detalle = coincidencia.end()
+            fin_detalle = (
+                coincidencias[indice + 1].start()
+                if indice + 1 < len(coincidencias)
+                else len(descripcion)
+            )
+            codigo_grupo = coincidencia.group(1).strip()
+            detalle_grupo = " ".join(descripcion[inicio_detalle:fin_detalle].split())
+            bloques.append(("grupo", f"{codigo_grupo}: {detalle_grupo}".rstrip()))
+    else:
+        bloques.extend(("general", linea) for linea in descripcion.splitlines())
+
+    celda_detalle.text = ""
     celda_detalle.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
     estilo_celda(celda_detalle, tamano=10)
-    for parrafo in celda_detalle.paragraphs:
+    for indice_bloque, (tipo_bloque, contenido_bloque) in enumerate(bloques):
+        parrafo = (
+            celda_detalle.paragraphs[0]
+            if indice_bloque == 0
+            else celda_detalle.add_paragraph()
+        )
         parrafo.alignment = WD_ALIGN_PARAGRAPH.LEFT
         parrafo.paragraph_format.space_before = Pt(0)
         parrafo.paragraph_format.space_after = Pt(0)
         parrafo.paragraph_format.line_spacing = 1.0
+        parrafo.add_run(contenido_bloque)
 
     agregar_parrafo_etiqueta(
         documento,
