@@ -64,7 +64,9 @@ def agregar_parrafo_etiqueta(
     parrafo.paragraph_format.tab_stops.add_tab_stop(
         Cm(5.5), WD_TAB_ALIGNMENT.LEFT
     )
-    parrafo.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    # Left alignment avoids stretched spaces; fixed tab stops align every
+    # colon and every value in the same vertical column.
+    parrafo.alignment = WD_ALIGN_PARAGRAPH.LEFT
     parrafo.add_run(etiqueta).bold = True
     if valor:
         parrafo.add_run("\t:\t" + texto(valor))
@@ -79,7 +81,7 @@ def agregar_parrafo_etiqueta(
 def aplicar_ancho(tabla, anchos_cm):
     tabla.autofit = False
     # Mismo eje izquierdo y derecho para todas las tablas del cuerpo.
-    tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tabla.alignment = WD_TABLE_ALIGNMENT.LEFT
     for columna, ancho in zip(tabla.columns, anchos_cm):
         columna.width = Cm(ancho)
     for fila in tabla.rows:
@@ -152,7 +154,7 @@ def agregar_fila(
 def agregar_titulo_informe(documento, tipo, numero, fecha, hora_elaboracion):
     tabla = documento.add_table(rows=1, cols=2)
     tabla.style = "Table Grid"
-    tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tabla.alignment = WD_TABLE_ALIGNMENT.LEFT
     aplicar_ancho(tabla, [8.7, 4.04])
     izquierda, derecha = tabla.rows[0].cells
     numero_visible = numero or "S/N"
@@ -327,7 +329,7 @@ def generar_word(datos, secrets):
     # hora de ocurrencia centrada verticalmente y descripción completa a la derecha.
     tabla_descripcion = documento.add_table(rows=1, cols=2)
     tabla_descripcion.style = "Table Grid"
-    tabla_descripcion.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tabla_descripcion.alignment = WD_TABLE_ALIGNMENT.LEFT
     aplicar_ancho(tabla_descripcion, [2.7, 12.8])
     celda_hora, celda_detalle = tabla_descripcion.rows[0].cells
 
@@ -346,48 +348,14 @@ def generar_word(datos, secrets):
         descripcion,
         count=1,
     )
-    # Reconstruir los grupos GH/GT en líneas independientes incluso si
-    # el texto recibido desde la base de datos llegó con los grupos unidos
-    # por espacios. Los saltos de la descripción general sí se conservan.
-    patron_grupo = re.compile(
-        r"(?<![A-Za-z0-9])((?:GH|GT)[- ]?\d+|GT\s+CAT\s+[^:]+|GT\s+Wilson|"
-        r"PCR\s*\d+(?:\s*\([^)]*\))?|Señalización\s+PCR\s*\d+)\s*:",
-        flags=re.IGNORECASE,
-    )
-    coincidencias = list(patron_grupo.finditer(descripcion))
-    bloques = []
-    if coincidencias:
-        texto_general = descripcion[:coincidencias[0].start()].rstrip()
-        if texto_general:
-            bloques.extend(("general", linea) for linea in texto_general.splitlines())
-            bloques.append(("separador", ""))
-        for indice, coincidencia in enumerate(coincidencias):
-            inicio_detalle = coincidencia.end()
-            fin_detalle = (
-                coincidencias[indice + 1].start()
-                if indice + 1 < len(coincidencias)
-                else len(descripcion)
-            )
-            codigo_grupo = coincidencia.group(1).strip()
-            detalle_grupo = " ".join(descripcion[inicio_detalle:fin_detalle].split())
-            bloques.append(("grupo", f"{codigo_grupo}: {detalle_grupo}".rstrip()))
-    else:
-        bloques.extend(("general", linea) for linea in descripcion.splitlines())
-
-    celda_detalle.text = ""
+    celda_detalle.text = descripcion
     celda_detalle.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
     estilo_celda(celda_detalle, tamano=10)
-    for indice_bloque, (tipo_bloque, contenido_bloque) in enumerate(bloques):
-        parrafo = (
-            celda_detalle.paragraphs[0]
-            if indice_bloque == 0
-            else celda_detalle.add_paragraph()
-        )
+    for parrafo in celda_detalle.paragraphs:
         parrafo.alignment = WD_ALIGN_PARAGRAPH.LEFT
         parrafo.paragraph_format.space_before = Pt(0)
         parrafo.paragraph_format.space_after = Pt(0)
         parrafo.paragraph_format.line_spacing = 1.0
-        parrafo.add_run(contenido_bloque)
 
     agregar_parrafo_etiqueta(
         documento,
