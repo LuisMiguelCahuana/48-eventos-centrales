@@ -473,10 +473,10 @@ def generar_word(datos, secrets):
 
     elaborado = documento.add_paragraph()
     elaborado.paragraph_format.space_before = Pt(6)
-    elaborado.add_run("Elaborado por : ").bold = True
+    elaborado.add_run("Elaborado por : Ing. ").bold = True
     elaborado.add_run(texto(datos.get("elaborado_por_nombre")))
     revisado = documento.add_paragraph()
-    revisado.add_run("Revisado por : ").bold = True
+    revisado.add_run("Revisado por : Ing. ").bold = True
     revisado.add_run(texto(datos.get("revisado_por_nombre")))
 
     salida = BytesIO()
