@@ -670,15 +670,38 @@ def render_staff_portal(url, key, secrets):
         desc_lineas = original["descripcion"].replace("\r\n", "\n").replace("\r", "\n").split("\n")
         desc_general_lineas = []
         desc_grupos = []
+        patron_grupo = re.compile(
+            r"(?<![A-Za-z0-9])((?:GH|GT)[- ]?\d+|GT\s+CAT\s+[^:]+|GT\s+Wilson|"
+            r"PCR\s*\d+(?:\s*\([^)]*\))?|Señalización\s+PCR\s*\d+)\s*:",
+            flags=re.I,
+        )
         for line in desc_lineas:
-            grupo_match = re.match(r"^((?:GH|GT)[- ]?\d+|GT\s+CAT\s+[^:]+|GT\s+Wilson|PCR\s*\d+(?:\s*\([^)]*\))?|Señalización\s+PCR\s*\d+)(?:\s*:\s*)(.*)$", line, flags=re.I)
-            if grupo_match:
-                desc_grupos.append({"Grupo": grupo_match.group(1), "Detalle": grupo_match.group(2)})
-            else:
+            coincidencias_grupo = list(patron_grupo.finditer(line))
+            if not coincidencias_grupo:
                 # Los datos antiguos podían incluir HH:MM - al inicio del texto.
                 if not desc_general_lineas:
                     line = re.sub(r"^\d{1,2}:\d{2}\s*-\s*", "", line)
                 desc_general_lineas.append(line)
+                continue
+
+            # Recuperar texto general que esté antes del primer grupo en la misma línea.
+            prefijo_general = line[:coincidencias_grupo[0].start()]
+            if prefijo_general:
+                desc_general_lineas.append(prefijo_general)
+
+            # Cada código de grupo se convierte en una fila independiente del editor,
+            # aunque el texto histórico haya guardado todos los grupos en una sola línea.
+            for indice_grupo, coincidencia in enumerate(coincidencias_grupo):
+                inicio_detalle = coincidencia.end()
+                fin_detalle = (
+                    coincidencias_grupo[indice_grupo + 1].start()
+                    if indice_grupo + 1 < len(coincidencias_grupo)
+                    else len(line)
+                )
+                desc_grupos.append({
+                    "Grupo": coincidencia.group(1).strip(),
+                    "Detalle": line[inicio_detalle:fin_detalle].strip(),
+                })
         desc_general = st.text_area(
             "Descripción general",
             value="\n".join(desc_general_lineas).rstrip("\n"),
