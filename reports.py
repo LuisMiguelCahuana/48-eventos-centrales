@@ -152,10 +152,12 @@ def agregar_fila(
 
 
 def agregar_titulo_informe(documento, tipo, numero, fecha, hora_elaboracion):
+    # La ficha de número, fecha y hora ocupa el mismo ancho que el encabezado
+    # institucional y queda centrada en la página.
     tabla = documento.add_table(rows=1, cols=2)
     tabla.style = "Table Grid"
-    tabla.alignment = WD_TABLE_ALIGNMENT.LEFT
-    aplicar_ancho(tabla, [8.7, 4.04])
+    aplicar_ancho(tabla, [10.5, 6.0])
+    tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
     izquierda, derecha = tabla.rows[0].cells
     numero_visible = numero or "S/N"
     if numero_visible != "S/N" and "-" not in numero_visible:
@@ -165,8 +167,9 @@ def agregar_titulo_informe(documento, tipo, numero, fecha, hora_elaboracion):
     estilo_celda(izquierda, negrita=True, tamano=12, centrado=True)
     estilo_celda(derecha, tamano=9, centrado=False)
     espacio = documento.add_paragraph()
-    espacio.paragraph_format.space_after = Pt(0)
-    espacio.paragraph_format.line_spacing = 1.15
+    espacio.paragraph_format.space_before = Pt(0)
+    espacio.paragraph_format.space_after = Pt(10)
+    espacio.paragraph_format.line_spacing = 1.0
 
 
 
