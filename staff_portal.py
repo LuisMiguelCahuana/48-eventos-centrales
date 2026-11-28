@@ -738,18 +738,19 @@ def render_staff_portal(url, key, secrets):
             descripcion_general = str(desc_general or "").replace("\r\n", "\n").replace("\r", "\n")
             descripcion_general = descripcion_general.rstrip("\n").strip(" \t")
             detalles_texto = [x for x in desc_detalles if x]
-            # Los detalles GH/GT se muestran seguidos, sin saltos de línea
-            # entre grupos. Se conserva una separación de párrafo tras la
-            # descripción general cuando ambas partes están presentes.
-            detalles_en_linea = "  ".join(
+            # La descripción general conserva exactamente sus saltos de línea.
+            # Cada detalle GH/GT se coloca en su propia línea, sin saltos internos.
+            detalles_por_linea = [
                 " ".join(str(item).splitlines()).strip() for item in detalles_texto
-            )
-            if descripcion_general and detalles_en_linea:
-                descripcion = descripcion_general + "\n\n" + detalles_en_linea
+            ]
+            detalles_por_linea = [item for item in detalles_por_linea if item]
+            detalles_texto_final = "\n".join(detalles_por_linea)
+            if descripcion_general and detalles_texto_final:
+                descripcion = descripcion_general + "\n\n" + detalles_texto_final
             elif descripcion_general:
                 descripcion = descripcion_general
             else:
-                descripcion = detalles_en_linea
+                descripcion = detalles_texto_final
             if not descripcion.strip():
                 raise ValueError("Completa la descripción del evento.")
             event_datetime = datetime.combine(fecha, hora_inicio, tzinfo=ZONA)
