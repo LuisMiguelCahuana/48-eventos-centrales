@@ -485,6 +485,8 @@ def render_staff_portal(url, key, secrets):
                 numero = _rpc(url, key, token, "informe_evento_numero_v1", {"p_evento": item["id"]})
                 item["numero_documento"] = numero["numero_documento"]
             st.session_state.staff_events = encontrados
+            st.session_state["staff_event_index"] = 0
+            st.session_state.pop("_pending_staff_event_id", None)
             st.session_state.pop("staff_event", None)
             st.session_state.pop("staff_full_event", None)
         except Exception as exc:
@@ -495,6 +497,16 @@ def render_staff_portal(url, key, secrets):
     if not events:
         st.info("Busca eventos del periodo seleccionado para revisar o modificar.")
         return
+
+    # Restaurar el evento editado antes de crear el selectbox.
+    pending_event_id = st.session_state.pop("_pending_staff_event_id", None)
+    if pending_event_id:
+        restored_index = next(
+            (i for i, item in enumerate(events) if item.get("id") == pending_event_id),
+            None,
+        )
+        if restored_index is not None:
+            st.session_state["staff_event_index"] = restored_index
 
     event_index = st.selectbox(
         "Evento registrado (número de informe · fecha y hora)",
@@ -654,7 +666,8 @@ def render_staff_portal(url, key, secrets):
         )
         st.subheader("DESCRIPCIÓN")
         st.caption("La hora se toma del evento. Registra el código de grupo y su detalle en columnas, igual que en Android. No es necesario completar todos los grupos.")
-        desc_lineas = [line.strip() for line in original["descripcion"].splitlines() if line.strip()]
+        # Conservar líneas vacías para mantener los espacios entre párrafos.
+        desc_lineas = original["descripcion"].replace("\r\n", "\n").replace("\r", "\n").split("\n")
         desc_general_lineas = []
         desc_grupos = []
         for line in desc_lineas:
@@ -666,7 +679,12 @@ def render_staff_portal(url, key, secrets):
                 if not desc_general_lineas:
                     line = re.sub(r"^\d{1,2}:\d{2}\s*-\s*", "", line)
                 desc_general_lineas.append(line)
-        desc_general = st.text_area("Descripción general", value="\n".join(desc_general_lineas), max_chars=10000)
+        desc_general = st.text_area(
+            "Descripción general",
+            value="\n".join(desc_general_lineas).rstrip("\n"),
+            max_chars=10000,
+            help="Los saltos de línea y párrafos vacíos se conservarán en el informe Word.",
+        )
         if not desc_grupos:
             desc_grupos = [{"Grupo": "", "Detalle": ""}]
         desc_df = pd.DataFrame(desc_grupos).astype("string")
@@ -715,7 +733,23 @@ def render_staff_portal(url, key, secrets):
                     desc_detalles.append(f"{grupo}: {detalle}")
                 elif detalle and detalle.lower() != "<na>":
                     desc_detalles.append(detalle)
-            descripcion = "\n".join(x for x in [desc_general.strip(), *desc_detalles] if x).strip()
+            # Separar descripción general y grupos con una línea en blanco.
+            # No eliminar los saltos internos escritos en el área de texto.
+            descripcion_general = str(desc_general or "").replace("\r\n", "\n").replace("\r", "\n")
+            descripcion_general = descripcion_general.rstrip("\n").strip(" \t")
+            detalles_texto = [x for x in desc_detalles if x]
+            # Los detalles GH/GT se muestran seguidos, sin saltos de línea
+            # entre grupos. Se conserva una separación de párrafo tras la
+            # descripción general cuando ambas partes están presentes.
+            detalles_en_linea = "  ".join(
+                " ".join(str(item).splitlines()).strip() for item in detalles_texto
+            )
+            if descripcion_general and detalles_en_linea:
+                descripcion = descripcion_general + "\n\n" + detalles_en_linea
+            elif descripcion_general:
+                descripcion = descripcion_general
+            else:
+                descripcion = detalles_en_linea
             if not descripcion.strip():
                 raise ValueError("Completa la descripción del evento.")
             event_datetime = datetime.combine(fecha, hora_inicio, tzinfo=ZONA)
@@ -801,7 +835,7 @@ def render_staff_portal(url, key, secrets):
             ]
             current = {
                 "fecha": fecha.isoformat(), "hora": hora_inicio.strftime("%H:%M"),
-                "causa": causa.strip(), "descripcion": descripcion.strip(),
+                "causa": causa.strip(), "descripcion": descripcion,
                 "observaciones": observaciones.strip(), "recomendaciones": recomendaciones.strip(),
                 "prefalla": prefalla_normalized, "protecciones": protection_normalized,
                 "maniobras": maneuver_normalized,
@@ -814,7 +848,7 @@ def render_staff_portal(url, key, secrets):
                     "p_datos": {
                         "revision": event.get("revision", 1),
                         "ocurrido_en": event_datetime.isoformat(),
-                        "causa": causa.strip(), "descripcion": descripcion.strip(),
+                        "causa": causa.strip(), "descripcion": descripcion,
                         "observaciones": observaciones.strip(), "recomendaciones": recomendaciones.strip(),
                         "prefalla": prefalla_payload, "protecciones": protection_payload,
                         "maniobras": maneuver_payload,
@@ -828,6 +862,7 @@ def render_staff_portal(url, key, secrets):
                     if item.get("id") == event_id:
                         item["ocurrido_en"] = updated.get("ocurrido_en", event_datetime.isoformat())
                         item["descripcion"] = descripcion.strip()
+                st.session_state["_pending_staff_event_id"] = event_id
                 st.session_state.staff_edit_saved_event = event_id
                 st.rerun()
         except Exception as exc:
