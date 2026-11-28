@@ -216,14 +216,14 @@ def descargar_foto(url):
 
 
 def configurar_encabezado_y_pie(seccion, tipo):
-    """Coloca el banner correspondiente al tipo de informe en encabezado y pie."""
+    """Coloca el banner correspondiente al tipo de informe solo en el encabezado."""
     tipo = texto(tipo).strip().upper()
     nombre_imagen = (
         "informe_preliminar.png" if tipo == "IPF" else "informe_final.png"
     )
     imagen = Path(__file__).parent / "assets" / nombre_imagen
 
-    # El banner ocupa el ancho útil de la página tanto arriba como abajo.
+    # El banner ocupa el ancho útil de la página y aparece solo arriba.
     ancho_banner = Cm(16.5)
 
     encabezado = seccion.header
@@ -234,13 +234,6 @@ def configurar_encabezado_y_pie(seccion, tipo):
     parrafo.paragraph_format.space_after = Pt(0)
     parrafo.add_run().add_picture(str(imagen), width=ancho_banner)
 
-    pie = seccion.footer
-    pie.distance = Cm(0.35)
-    parrafo_pie = pie.paragraphs[0]
-    parrafo_pie.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    parrafo_pie.paragraph_format.space_before = Pt(0)
-    parrafo_pie.paragraph_format.space_after = Pt(0)
-    parrafo_pie.add_run().add_picture(str(imagen), width=ancho_banner)
 
 
 def generar_word(datos, secrets):
@@ -249,9 +242,9 @@ def generar_word(datos, secrets):
     seccion = documento.sections[0]
     seccion.page_width = Cm(21)
     seccion.page_height = Cm(29.7)
-    # Espacio reservado para el banner institucional en encabezado y pie.
+    # Espacio reservado para el banner institucional solo en el encabezado.
     seccion.top_margin = Cm(3.0)
-    seccion.bottom_margin = Cm(2.7)
+    seccion.bottom_margin = Cm(1.5)
     seccion.left_margin = Cm(2.5)
     seccion.right_margin = Cm(2.0)
     tipo = texto(datos.get("tipo_informe")).upper() or "IFF"
@@ -480,10 +473,10 @@ def generar_word(datos, secrets):
 
     elaborado = documento.add_paragraph()
     elaborado.paragraph_format.space_before = Pt(6)
-    elaborado.add_run("Elaborado por : Ing. ").bold = True
+    elaborado.add_run("Elaborado por : ").bold = True
     elaborado.add_run(texto(datos.get("elaborado_por_nombre")))
     revisado = documento.add_paragraph()
-    revisado.add_run("Revisado por : Ing. ").bold = True
+    revisado.add_run("Revisado por : ").bold = True
     revisado.add_run(texto(datos.get("revisado_por_nombre")))
 
     salida = BytesIO()
