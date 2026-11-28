@@ -215,35 +215,32 @@ def descargar_foto(url):
 
 
 
-def configurar_encabezado_y_pie(seccion):
+def configurar_encabezado_y_pie(seccion, tipo):
+    """Coloca el banner correspondiente al tipo de informe en encabezado y pie."""
+    tipo = texto(tipo).strip().upper()
+    nombre_imagen = (
+        "informe_preliminar.png" if tipo == "IPF" else "informe_final.png"
+    )
+    imagen = Path(__file__).parent / "assets" / nombre_imagen
+
+    # El banner ocupa el ancho útil de la página tanto arriba como abajo.
+    ancho_banner = Cm(16.5)
+
     encabezado = seccion.header
     encabezado.distance = Cm(0.35)
     parrafo = encabezado.paragraphs[0]
     parrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    parrafo.paragraph_format.space_after = Pt(12)
-    imagen = Path(__file__).parent / "assets" / "encabezado_global_energy.png"
-    # El modelo adjunto usa un encabezado compacto; se alinea con el ancho
-    # de la tabla de identificación del informe (8.7 + 4.04 cm).
-    parrafo.add_run().add_picture(str(imagen), width=Cm(12.74))
+    parrafo.paragraph_format.space_before = Pt(0)
+    parrafo.paragraph_format.space_after = Pt(0)
+    parrafo.add_run().add_picture(str(imagen), width=ancho_banner)
 
     pie = seccion.footer
-    pie.distance = Cm(0.6)
+    pie.distance = Cm(0.35)
     parrafo_pie = pie.paragraphs[0]
     parrafo_pie.alignment = WD_ALIGN_PARAGRAPH.CENTER
     parrafo_pie.paragraph_format.space_before = Pt(0)
     parrafo_pie.paragraph_format.space_after = Pt(0)
-    run = parrafo_pie.add_run("Global Energy  |  Página ")
-    run.font.name = "Arial"
-    run.font.size = Pt(8)
-    campo_pagina = OxmlElement("w:fldSimple")
-    campo_pagina.set(qn("w:instr"), "PAGE")
-    parrafo_pie._p.append(campo_pagina)
-    run = parrafo_pie.add_run(" de ")
-    run.font.name = "Arial"
-    run.font.size = Pt(8)
-    campo_total = OxmlElement("w:fldSimple")
-    campo_total.set(qn("w:instr"), "NUMPAGES")
-    parrafo_pie._p.append(campo_total)
+    parrafo_pie.add_run().add_picture(str(imagen), width=ancho_banner)
 
 
 def generar_word(datos, secrets):
@@ -252,13 +249,13 @@ def generar_word(datos, secrets):
     seccion = documento.sections[0]
     seccion.page_width = Cm(21)
     seccion.page_height = Cm(29.7)
-    # Reserva más distancia bajo el banner antes de la tabla con el número
-    # del informe, la fecha y la hora.
-    seccion.top_margin = Cm(3.3)
-    seccion.bottom_margin = Cm(1.5)
+    # Espacio reservado para el banner institucional en encabezado y pie.
+    seccion.top_margin = Cm(3.0)
+    seccion.bottom_margin = Cm(2.7)
     seccion.left_margin = Cm(2.5)
     seccion.right_margin = Cm(2.0)
-    configurar_encabezado_y_pie(seccion)
+    tipo = texto(datos.get("tipo_informe")).upper() or "IFF"
+    configurar_encabezado_y_pie(seccion, tipo)
 
     normal = documento.styles["Normal"]
     normal.font.name = "Arial"
@@ -271,7 +268,6 @@ def generar_word(datos, secrets):
     body.paragraph_format.line_spacing = 1.15
 
     fecha = fecha_local(datos["ocurrido_en"])
-    tipo = texto(datos.get("tipo_informe")).upper() or "IFF"
     numero = texto(datos.get("numero_informe"))
     instalacion = texto(datos.get("instalacion"))
 
