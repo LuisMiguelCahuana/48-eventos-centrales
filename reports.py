@@ -78,6 +78,68 @@ def agregar_parrafo_etiqueta(
     return parrafo
 
 
+
+def agregar_datos_generales(documento, campos):
+    """Campos generales en columnas fijas, sin bordes y con valores alineados."""
+    tabla = documento.add_table(rows=len(campos), cols=3)
+    tabla.autofit = False
+    tabla.alignment = WD_TABLE_ALIGNMENT.LEFT
+    anchos = [Cm(5.25), Cm(0.45), Cm(10.75)]
+    for columna, ancho in zip(tabla.columns, anchos):
+        columna.width = ancho
+
+    propiedades = tabla._tbl.tblPr
+    bordes = OxmlElement("w:tblBorders")
+    for lado in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        nodo = OxmlElement(f"w:{lado}")
+        nodo.set(qn("w:val"), "nil")
+        bordes.append(nodo)
+    propiedades.append(bordes)
+
+    for fila, (etiqueta, valor) in zip(tabla.rows, campos):
+        for celda, ancho in zip(fila.cells, anchos):
+            celda.width = ancho
+            celda.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+            margenes = OxmlElement("w:tcMar")
+            for lado, medida in (("top", "35"), ("bottom", "35"), ("start", "0"), ("end", "0")):
+                nodo = OxmlElement(f"w:{lado}")
+                nodo.set(qn("w:w"), medida)
+                nodo.set(qn("w:type"), "dxa")
+                margenes.append(nodo)
+            celda._tc.get_or_add_tcPr().append(margenes)
+
+        p1, p2, p3 = (celda.paragraphs[0] for celda in fila.cells)
+        for parrafo in (p1, p2, p3):
+            parrafo.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            parrafo.paragraph_format.space_before = Pt(0)
+            parrafo.paragraph_format.space_after = Pt(0)
+            parrafo.paragraph_format.line_spacing = 1.0
+        p1.add_run(etiqueta).bold = True
+        p2.add_run(":")
+        p3.add_run(texto(valor))
+        for parrafo in (p1, p2, p3):
+            for run in parrafo.runs:
+                run.font.name = "Arial"
+                run.font.size = Pt(10.5)
+
+    espacio = documento.add_paragraph()
+    espacio.paragraph_format.space_before = Pt(0)
+    espacio.paragraph_format.space_after = Pt(5)
+    espacio.paragraph_format.line_spacing = 1.0
+
+
+def agregar_titulo_seccion(documento, titulo, espacio_antes=8):
+    parrafo = documento.add_paragraph()
+    parrafo.paragraph_format.space_before = Pt(espacio_antes)
+    parrafo.paragraph_format.space_after = Pt(4)
+    parrafo.paragraph_format.keep_with_next = True
+    parrafo.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    run = parrafo.add_run(titulo)
+    run.bold = True
+    run.font.name = "Arial"
+    run.font.size = Pt(10.5)
+    return parrafo
+
 def aplicar_ancho(tabla, anchos_cm):
     tabla.autofit = False
     # Mismo eje izquierdo y derecho para todas las tablas del cuerpo.
@@ -156,7 +218,7 @@ def agregar_titulo_informe(documento, tipo, numero, fecha, hora_elaboracion):
     # institucional y queda centrada en la página.
     tabla = documento.add_table(rows=1, cols=2)
     tabla.style = "Table Grid"
-    aplicar_ancho(tabla, [10.5, 6.0])
+    aplicar_ancho(tabla, [8.9, 7.6])
     tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
     izquierda, derecha = tabla.rows[0].cells
     numero_visible = numero or "S/N"
@@ -271,35 +333,25 @@ def generar_word(datos, secrets):
 
     agregar_titulo_informe(documento, tipo, numero, fecha, datos.get("hora_elaboracion", ""))
 
-    for etiqueta, valor in [
-        ("1.   FECHA", fecha.strftime("%d/%m/%Y")),
-        ("2.   HORA INICIO", fecha.strftime("%H:%M Horas")),
-        ("3.   INSTALACION", instalacion),
-        ("4.   UNIDAD DE NEGOCIO", datos.get("unidad_negocio")),
-        (
-            "5.   CAUSA DE LA FALLA",
-            datos.get("causa_confirmada") or datos.get("causa_inicial") or "",
-        ),
-    ]:
-        agregar_parrafo_etiqueta(
-            documento,
-            etiqueta,
-            valor,
-            espacio_antes=12,
-        )
-
-    agregar_parrafo_etiqueta(
+    agregar_datos_generales(
         documento,
-        "6.   CONFIGURACION PRE- FALLA",
-        espacio_antes=12,
+        [
+            ("1.   FECHA", fecha.strftime("%d/%m/%Y")),
+            ("2.   HORA INICIO", fecha.strftime("%H:%M horas")),
+            ("3.   INSTALACION", instalacion),
+            ("4.   UNIDAD DE NEGOCIO", datos.get("unidad_negocio")),
+            ("5.   CAUSA DE LA FALLA", datos.get("causa_confirmada") or datos.get("causa_inicial") or ""),
+        ],
     )
+    agregar_titulo_seccion(documento, "6.   CONFIGURACION PRE- FALLA:", espacio_antes=5)
     prefalla = tabla_con_encabezados(
         documento,
         ["INSTALACIÓN ELÉCTRICA", "P (MW)"],
-        [ANCHO_TABLAS_CM / 2, ANCHO_TABLAS_CM / 2],
+        [6.5, 3.0],
         fuente="Courier New",
         tamano=9,
     )
+    prefalla.alignment = WD_TABLE_ALIGNMENT.CENTER
     for grupo in datos.get("prefalla") or []:
         estado = texto(grupo.get("estado_previo")).strip().upper()
         if estado == "PARALIZADO":
@@ -323,11 +375,7 @@ def generar_word(datos, secrets):
         )
 
     documento.add_paragraph()
-    agregar_parrafo_etiqueta(
-        documento,
-        "7.   DESCRIPCION",
-        espacio_antes=5,
-    )
+    agregar_titulo_seccion(documento, "7.   DESCRIPCION:", espacio_antes=8)
     # Tabla de dos columnas igual al modelo del informe:
     # hora de ocurrencia centrada verticalmente y descripción completa a la derecha.
     tabla_descripcion = documento.add_table(rows=1, cols=2)
@@ -360,11 +408,7 @@ def generar_word(datos, secrets):
         parrafo.paragraph_format.space_after = Pt(0)
         parrafo.paragraph_format.line_spacing = 1.0
 
-    agregar_parrafo_etiqueta(
-        documento,
-        "8.   SEÑALIZACION DE LAS PROTECCIONES",
-        espacio_antes=6,
-    )
+    agregar_titulo_seccion(documento, "8.   SEÑALIZACION DE LAS PROTECCIONES:", espacio_antes=9)
     protecciones = tabla_con_encabezados(
         documento,
         ["INSTALACIONES", "RELE", "SEÑALIZACION", "INTERRUPTOR", "ESTADO"],
@@ -388,11 +432,8 @@ def generar_word(datos, secrets):
             todas_centradas=True,
         )
 
-    agregar_parrafo_etiqueta(
-        documento,
-        "9.   MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO",
-        espacio_antes=6,
-    )
+    documento.add_page_break()
+    agregar_titulo_seccion(documento, "9.   MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO:", espacio_antes=2)
     maniobras = sorted(
         datos.get("maniobras") or [],
         key=lambda fila: (
@@ -412,32 +453,26 @@ def generar_word(datos, secrets):
             parrafo.paragraph_format.space_after = Pt(2)
         tabla_maniobras = documento.add_table(rows=0, cols=2)
         tabla_maniobras.style = "Table Grid"
-        aplicar_ancho(tabla_maniobras, [2.33, ANCHO_TABLAS_CM - 2.33])
+        aplicar_ancho(tabla_maniobras, [2.3, ANCHO_TABLAS_CM - 2.3])
+        tabla_maniobras.alignment = WD_TABLE_ALIGNMENT.LEFT
         for instante, maniobra in filas:
             agregar_fila(
                 tabla_maniobras,
-                [instante.strftime("%H:%M"), maniobra.get("accion")],
+                [instalacion, f"A las {instante:%H:%M} horas, {texto(maniobra.get('accion'))}"],
                 tamano=10,
-                primera_centrada=True,
             )
-            estilo_celda(
-                tabla_maniobras.rows[-1].cells[0],
-                negrita=True,
-                fuente="Times New Roman",
-                tamano=12,
-                centrado=True,
-            )
+            estilo_celda(tabla_maniobras.rows[-1].cells[0], negrita=True, tamano=9, centrado=True)
+            tabla_maniobras.rows[-1].cells[1].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.LEFT
+        if len(tabla_maniobras.rows) > 1:
+            celda_central = tabla_maniobras.cell(0, 0).merge(tabla_maniobras.cell(len(tabla_maniobras.rows) - 1, 0))
+            celda_central.text = instalacion
+            estilo_celda(celda_central, negrita=True, tamano=9, centrado=True)
     if not por_fecha:
         tabla_vacia = documento.add_table(rows=1, cols=2)
         tabla_vacia.style = "Table Grid"
         aplicar_ancho(tabla_vacia, [2.33, ANCHO_TABLAS_CM - 2.33])
 
-    documento.add_page_break()
-    agregar_parrafo_etiqueta(
-        documento,
-        "10.   OBSERVACIONES",
-        espacio_antes=12,
-    )
+    agregar_titulo_seccion(documento, "10.   OBSERVACIONES:", espacio_antes=12)
     observaciones = texto(datos.get("observaciones"))
     if observaciones:
         documento.add_paragraph(observaciones)
