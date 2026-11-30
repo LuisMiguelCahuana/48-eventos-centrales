@@ -143,7 +143,7 @@ def agregar_titulo_seccion(documento, titulo, espacio_antes=8):
 def aplicar_ancho(tabla, anchos_cm):
     tabla.autofit = False
     # Mismo eje izquierdo y derecho para todas las tablas del cuerpo.
-    tabla.alignment = WD_TABLE_ALIGNMENT.LEFT
+    tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
     for columna, ancho in zip(tabla.columns, anchos_cm):
         columna.width = Cm(ancho)
     for fila in tabla.rows:
@@ -218,7 +218,7 @@ def agregar_titulo_informe(documento, tipo, numero, fecha, hora_elaboracion):
     # institucional y queda centrada en la página.
     tabla = documento.add_table(rows=1, cols=2)
     tabla.style = "Table Grid"
-    aplicar_ancho(tabla, [8.9, 7.6])
+    aplicar_ancho(tabla, [10.16, 4.09])
     tabla.alignment = WD_TABLE_ALIGNMENT.CENTER
     izquierda, derecha = tabla.rows[0].cells
     numero_visible = numero or "S/N"
@@ -380,8 +380,8 @@ def generar_word(datos, secrets):
     # hora de ocurrencia centrada verticalmente y descripción completa a la derecha.
     tabla_descripcion = documento.add_table(rows=1, cols=2)
     tabla_descripcion.style = "Table Grid"
-    tabla_descripcion.alignment = WD_TABLE_ALIGNMENT.LEFT
-    aplicar_ancho(tabla_descripcion, [2.7, 12.8])
+    tabla_descripcion.alignment = WD_TABLE_ALIGNMENT.CENTER
+    aplicar_ancho(tabla_descripcion, [2.5, 12.09])
     celda_hora, celda_detalle = tabla_descripcion.rows[0].cells
 
     celda_hora.text = fecha.strftime("%H:%M")
@@ -412,7 +412,7 @@ def generar_word(datos, secrets):
     protecciones = tabla_con_encabezados(
         documento,
         ["INSTALACIONES", "RELE", "SEÑALIZACION", "INTERRUPTOR", "ESTADO"],
-        [3.1, 2.6, 3.3, 3.3, 3.2],
+        [3.0, 2.75, 3.75, 3.25, 1.84],
         tamano=9,
     )
     lista_protecciones = datos.get("protecciones") or []
@@ -432,8 +432,7 @@ def generar_word(datos, secrets):
             todas_centradas=True,
         )
 
-    documento.add_page_break()
-    agregar_titulo_seccion(documento, "9.   MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO:", espacio_antes=2)
+    agregar_titulo_seccion(documento, "9.   MANIOBRAS REALIZADAS PARA NORMALIZAR EL SERVICIO:", espacio_antes=9)
     maniobras = sorted(
         datos.get("maniobras") or [],
         key=lambda fila: (
@@ -453,8 +452,8 @@ def generar_word(datos, secrets):
             parrafo.paragraph_format.space_after = Pt(2)
         tabla_maniobras = documento.add_table(rows=0, cols=2)
         tabla_maniobras.style = "Table Grid"
-        aplicar_ancho(tabla_maniobras, [2.3, ANCHO_TABLAS_CM - 2.3])
-        tabla_maniobras.alignment = WD_TABLE_ALIGNMENT.LEFT
+        aplicar_ancho(tabla_maniobras, [2.75, 11.84])
+        tabla_maniobras.alignment = WD_TABLE_ALIGNMENT.CENTER
         for instante, maniobra in filas:
             agregar_fila(
                 tabla_maniobras,
@@ -470,7 +469,7 @@ def generar_word(datos, secrets):
     if not por_fecha:
         tabla_vacia = documento.add_table(rows=1, cols=2)
         tabla_vacia.style = "Table Grid"
-        aplicar_ancho(tabla_vacia, [2.33, ANCHO_TABLAS_CM - 2.33])
+        aplicar_ancho(tabla_vacia, [2.75, 11.84])
 
     agregar_titulo_seccion(documento, "10.   OBSERVACIONES:", espacio_antes=12)
     observaciones = texto(datos.get("observaciones"))

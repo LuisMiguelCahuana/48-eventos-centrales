@@ -882,6 +882,8 @@ def render_staff_portal(url, key, secrets):
                 st.session_state.pop("staff_report_request", None)  # Nueva revisión -> captura Word nueva
                 st.session_state.pop("staff_word", None)
                 st.session_state.pop("staff_word_preview", None)
+                st.session_state.pop("staff_report_snapshot", None)
+                st.session_state.pop("staff_word_cache", None)
                 for item in st.session_state.get("staff_events", []):
                     if item.get("id") == event_id:
                         item["ocurrido_en"] = updated.get("ocurrido_en", event_datetime.isoformat())
@@ -966,17 +968,23 @@ def render_staff_portal(url, key, secrets):
             st.error("La hora de elaboración debe tener el formato HH:MM (por ejemplo, 17:30).")
             return False
         try:
-            _hora_informe_guardar(url, key, token, event_id, hora_elaboracion)
+            saved_key = f"staff_hora_guardada_{event_id}"
+            if st.session_state.get(saved_key) != hora_elaboracion:
+                _hora_informe_guardar(url, key, token, event_id, hora_elaboracion)
+                st.session_state[saved_key] = hora_elaboracion
             return True
         except Exception as exc:
             st.error(f"No se pudo guardar la hora de elaboración en el evento: {exc}")
             return False
 
     def preparar_snapshot_informe():
-        identidad = (event["id"], tipo)
+        identidad = (event["id"], tipo, hora_elaboracion)
+        snapshot_cache = st.session_state.get("staff_report_snapshot")
+        if snapshot_cache and snapshot_cache.get("identity") == identidad:
+            return dict(snapshot_cache["snapshot"])
         solicitud = st.session_state.get("staff_report_request")
-        if not solicitud or solicitud.get("identity") != identidad:
-            solicitud = {"identity": identidad, "id": str(uuid4())}
+        if not solicitud or solicitud.get("identity") != (event["id"], tipo):
+            solicitud = {"identity": (event["id"], tipo), "id": str(uuid4())}
             st.session_state.staff_report_request = solicitud
         snapshot_local = _rpc(
             url, key, token, "informe_preparar_v7",
@@ -988,7 +996,22 @@ def render_staff_portal(url, key, secrets):
         snapshot_local["numero_informe"] = snapshot_local.get("numero_informe") or snapshot_local.get("numero_documento")
         if not snapshot_local["numero_informe"]:
             raise ValueError("La función V7 no devolvió número de informe.")
+        snapshot_local["hora_elaboracion"] = hora_elaboracion
+        st.session_state.staff_report_snapshot = {
+            "identity": identidad, "snapshot": dict(snapshot_local)
+        }
         return snapshot_local
+
+    def obtener_word(snapshot):
+        identidad = (event["id"], tipo, hora_elaboracion)
+        word_cache = st.session_state.get("staff_word_cache")
+        if word_cache and word_cache.get("identity") == identidad:
+            return word_cache["docx"]
+        docx_bytes = generar_word(snapshot, secrets)
+        st.session_state.staff_word_cache = {
+            "identity": identidad, "docx": docx_bytes
+        }
+        return docx_bytes
 
     col_preview, col_generar = st.columns(2)
     if col_preview.button("Vista previa del informe Word", key="staff_preview_word"):
@@ -1000,7 +1023,7 @@ def render_staff_portal(url, key, secrets):
                 st.stop()
             snapshot = preparar_snapshot_informe()
             snapshot["hora_elaboracion"] = hora_elaboracion
-            word_preview = generar_word(snapshot, secrets)
+            word_preview = obtener_word(snapshot)
             st.session_state.staff_word_preview = {
                 "event_id": event["id"], "tipo": tipo,
                 "numero": snapshot["numero_informe"],
@@ -1021,7 +1044,7 @@ def render_staff_portal(url, key, secrets):
             snapshot = preparar_snapshot_informe()
             snapshot["hora_elaboracion"] = hora_elaboracion
             etapa = "Generar Word"
-            word = generar_word(snapshot, secrets)
+            word = obtener_word(snapshot)
             fecha = datetime.fromisoformat(snapshot["ocurrido_en"].replace("Z", "+00:00")).astimezone(ZONA)
             nombre = (
                 f"{tipo} N° {snapshot['numero_informe']} Evento CH "
